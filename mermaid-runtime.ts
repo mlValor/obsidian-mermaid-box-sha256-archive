@@ -22,7 +22,7 @@ export class OfficialMermaidRenderer {
   private renderVersion = 0;
   private destroyed = false;
   private readonly element: HTMLElement;
-  private readonly source: string;
+  private source: string;
   private readonly getLanguage: () => LanguageSetting;
   private readonly getColorTheme: () => DiagramColorTheme;
 
@@ -80,6 +80,10 @@ export class OfficialMermaidRenderer {
       const message = error instanceof Error ? error.message : String(error);
       showError(this.element, message, text.renderErrorTitle);
     }
+  }
+
+  setSource(source: string): void {
+    this.source = source;
   }
 
   destroy(): void {

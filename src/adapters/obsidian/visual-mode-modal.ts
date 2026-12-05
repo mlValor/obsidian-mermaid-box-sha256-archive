@@ -11,6 +11,7 @@ export interface VisualModeModalOptions {
   readonly host: HostActions;
   readonly getLanguage: () => LanguageSetting;
   readonly getColorTheme: () => DiagramColorTheme;
+  readonly getVisualEditorEnabled: () => boolean;
   readonly onClosed?: (modal: VisualModeModal) => void;
 }
 
@@ -23,10 +24,15 @@ export class VisualModeModal extends Modal {
   private readonly options: VisualModeModalOptions;
   private surface: ObsidianDiagramSurface | null = null;
   private contentHost: HTMLElement | null = null;
+  private allowClose = false;
 
   constructor(app: App, options: VisualModeModalOptions) {
     super(app);
     this.options = options;
+  }
+
+  get filePath(): string {
+    return this.options.request.block.filePath;
   }
 
   onOpen(): void {
@@ -51,7 +57,12 @@ export class VisualModeModal extends Modal {
       getBlockLocation: () => this.options.request.block,
       allowVisualMode: false,
       interactionEnabledByDefault: true,
-      showInteractionToggle: false
+      showInteractionToggle: false,
+      editorEnabled:
+        this.options.getVisualEditorEnabled() &&
+        this.options.request.source.trim().length > 0,
+      editorTitleElement: this.titleEl,
+      onRequestClose: () => this.close()
     });
     this.surface = surface;
     void surface.refresh();
@@ -66,6 +77,22 @@ export class VisualModeModal extends Modal {
     void this.surface.refresh();
   }
 
+  override close(): void {
+    if (!this.allowClose && this.surface?.requestHostClose(() => {
+      this.allowClose = true;
+      this.close();
+    })) {
+      return;
+    }
+    this.allowClose = true;
+    super.close();
+  }
+
+  forceClose(): void {
+    this.allowClose = true;
+    super.close();
+  }
+
   onClose(): void {
     this.surface?.destroy();
     this.surface = null;
@@ -73,6 +100,7 @@ export class VisualModeModal extends Modal {
     this.contentHost = null;
     this.contentEl.empty();
     this.modalEl.classList.remove("mermaid-box-visual-mode-modal");
+    this.allowClose = false;
     this.options.onClosed?.(this);
   }
 }

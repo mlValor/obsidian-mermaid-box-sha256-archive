@@ -1,9 +1,9 @@
 {
   "id": "mermaid-box",
-  "name": "MermaidBox",
-  "version": "0.2.0",
+  "name": "Mermaid Box",
+  "version": "0.3.0",
   "minAppVersion": "1.8.7",
-  "description": "Interactive Mermaid viewing, source editing, and SVG/PNG export powered by the bundled official renderer.",
+  "description": "Interactive Mermaid viewing, visual flowchart editing, source editing, and SVG/PNG export powered by the bundled official renderer.",
   "author": "mlValor",
   "isDesktopOnly": false,
   "authorUrl": "https://github.com/mlValor"

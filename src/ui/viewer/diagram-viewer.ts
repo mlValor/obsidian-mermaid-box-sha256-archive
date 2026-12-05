@@ -320,6 +320,14 @@ export class DiagramViewer {
     return this.renderedElement;
   }
 
+  get viewport(): HTMLElement {
+    return this.viewportElement;
+  }
+
+  get toolbar(): HTMLElement {
+    return this.toolbarElement;
+  }
+
   get layoutState(): ViewerViewportState {
     return this.viewportController.layoutState;
   }
@@ -382,6 +390,10 @@ export class DiagramViewer {
 
   refreshLayout(): void {
     this.updateLayout(true);
+  }
+
+  setToolbarVisible(visible: boolean): void {
+    this.toolbarElement.hidden = !visible;
   }
 
   destroy(): void {

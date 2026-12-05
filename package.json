@@ -1,7 +1,7 @@
 {
   "name": "mermaid-box",
-  "version": "0.2.0",
-  "description": "Interactive Mermaid viewing, source editing, and SVG/PNG export for Obsidian.",
+  "version": "0.3.0",
+  "description": "Interactive Mermaid viewing, visual flowchart editing, source editing, and SVG/PNG export for Obsidian.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",

@@ -8,7 +8,11 @@ import type {
   FlowchartParseResult
 } from "./visual-operations";
 
-export type VisualSelection =
+export type VisualSelectionItem =
+  | {
+      readonly kind: "graph";
+      readonly id: "graph";
+    }
   | {
       readonly kind: "node";
       readonly id: string;
@@ -17,6 +21,20 @@ export type VisualSelection =
       readonly kind: "edge";
       readonly id: string;
     }
+  | {
+      readonly kind: "group";
+      readonly id: string;
+    };
+
+export interface VisualMultiSelection {
+  readonly kind: "multi";
+  readonly id: "multiple";
+  readonly items: readonly VisualSelectionItem[];
+}
+
+export type VisualSelection =
+  | VisualSelectionItem
+  | VisualMultiSelection
   | null;
 
 export interface VisualEditorOperation {

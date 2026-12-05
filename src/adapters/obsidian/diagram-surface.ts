@@ -20,6 +20,9 @@ import type {
   HostResult,
   MermaidBlockLocation
 } from "../../types/host";
+import { createMermaidBlockRevision } from "../../core/visual-editor/block-location";
+import type { VisualEditorSaveResult } from "../../types/visual-save";
+import { VisualEditorWorkspace } from "../../ui/visual-editor/workspace";
 
 export interface ObsidianDiagramSurfaceOptions {
   readonly source: string;
@@ -41,6 +44,9 @@ export interface ObsidianDiagramSurfaceOptions {
   readonly allowVisualMode?: boolean;
   readonly interactionEnabledByDefault?: boolean;
   readonly showInteractionToggle?: boolean;
+  readonly editorEnabled?: boolean;
+  readonly editorTitleElement?: HTMLElement;
+  readonly onRequestClose?: () => void;
 }
 
 /**
@@ -51,10 +57,13 @@ export class ObsidianDiagramSurface {
   private readonly viewer: DiagramViewer;
   private readonly renderer: OfficialMermaidRenderer;
   private readonly options: ObsidianDiagramSurfaceOptions;
+  private editorWorkspace: VisualEditorWorkspace | null = null;
+  private currentSource: string;
   private destroyed = false;
 
   constructor(hostElement: HTMLElement, options: ObsidianDiagramSurfaceOptions) {
     this.options = options;
+    this.currentSource = options.source;
     this.viewer = new DiagramViewer(hostElement, {
       labels: createViewerLabels(getStrings(options.getLanguage())),
       actions: this.createActions(),
@@ -65,10 +74,51 @@ export class ObsidianDiagramSurface {
     });
     this.renderer = new OfficialMermaidRenderer(
       this.viewer.rendered,
-      options.source,
+      this.currentSource,
       options.getLanguage,
       options.getColorTheme
     );
+    if (options.editorEnabled && options.editorTitleElement) {
+      this.editorWorkspace = new VisualEditorWorkspace({
+        hostElement,
+        titleElement: options.editorTitleElement,
+        viewer: this.viewer,
+        source: this.currentSource,
+        block: options.getBlockLocation() ?? {
+          filePath: "",
+          blockFrom: 0,
+          blockTo: this.currentSource.length,
+          sourceFrom: 0,
+          sourceTo: this.currentSource.length
+        },
+        labels: getStrings(options.getLanguage()),
+        renderSource: (source) => this.renderEditorSource(source),
+        saveSource: ({
+          block,
+          originalSource,
+          candidateSource,
+          isSessionDestroyed
+        }) =>
+          this.saveEditorSource(
+            block,
+            originalSource,
+            candidateSource,
+            isSessionDestroyed
+          ),
+        openSource: (source) => this.openEditorSource(source),
+        copyText: async (text) => {
+          const result = await this.options.host.copyText(text);
+          return result.ok;
+        },
+        onSourceChanged: (source) => {
+          this.currentSource = source;
+        },
+        onSaved: () => {
+          this.viewer.clearStatus();
+        },
+        onRequestClose: this.options.onRequestClose
+      });
+    }
   }
 
   async refresh(): Promise<void> {
@@ -77,6 +127,7 @@ export class ObsidianDiagramSurface {
     }
 
     this.viewer.setLabels(createViewerLabels(getStrings(this.options.getLanguage())));
+    this.editorWorkspace?.refreshLabels(getStrings(this.options.getLanguage()));
     await this.renderer.refresh();
     if (!this.destroyed) {
       this.viewer.refreshLayout();
@@ -89,8 +140,17 @@ export class ObsidianDiagramSurface {
     }
 
     this.destroyed = true;
+    this.editorWorkspace?.destroy();
+    this.editorWorkspace = null;
     this.renderer.destroy();
     this.viewer.destroy();
+  }
+
+  requestHostClose(onAllowClose: () => void): boolean {
+    return (
+      this.editorWorkspace?.requestHostClose(onAllowClose) ??
+      false
+    );
   }
 
   private createActions(): DiagramViewerActions {
@@ -109,7 +169,7 @@ export class ObsidianDiagramSurface {
   private copySource(): void {
     const text = getStrings(this.options.getLanguage());
     void this.completeHostAction(
-      this.options.host.copyText(this.options.source),
+      this.options.host.copyText(this.currentSource),
       text.viewerCopySuccess,
       text.viewerCopyFailed
     );
@@ -131,7 +191,7 @@ export class ObsidianDiagramSurface {
     void this.completeHostAction(
       this.options.host.openSourceEditor({
         block,
-        source: this.options.source
+        source: this.currentSource
       }),
       "",
       text.viewerOpenSourceFailed
@@ -149,7 +209,7 @@ export class ObsidianDiagramSurface {
     void this.completeHostAction(
       this.options.host.openVisualMode({
         block,
-        source: this.options.source
+        source: this.currentSource
       }),
       "",
       text.viewerVisualModeUnavailable
@@ -257,6 +317,42 @@ export class ObsidianDiagramSurface {
       detailText ? `${message} ${detailText}` : message,
       "error"
     );
+  }
+
+  private async renderEditorSource(source: string): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    this.currentSource = source;
+    this.renderer.setSource(source);
+    await this.renderer.refresh();
+    if (!this.destroyed) {
+      this.viewer.refreshLayout();
+    }
+  }
+
+  private saveEditorSource(
+    block: MermaidBlockLocation,
+    originalSource: string,
+    candidateSource: string,
+    isSessionDestroyed: () => boolean
+  ): Promise<VisualEditorSaveResult> {
+    const expectedRevision = createMermaidBlockRevision(block, originalSource);
+    return this.options.host.saveMermaidBlock({
+      block,
+      originalSource,
+      candidateSource,
+      expectedRevision,
+      isSessionDestroyed: () => this.destroyed || isSessionDestroyed()
+    });
+  }
+
+  private openEditorSource(source: string): void {
+    const block = this.options.getBlockLocation();
+    if (!block) {
+      return;
+    }
+    void this.options.host.openSourceEditor({ block, source });
   }
 }
 

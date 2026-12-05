@@ -110,7 +110,7 @@ export async function validateVisualCandidateSource(
       createError(
         "candidate_parse_failed",
         "candidate",
-        "The edited Mermaid source could not be parsed by MermaidBox.",
+        "The edited Mermaid source could not be parsed by Mermaid Box.",
         undefined,
         errorMessage(error)
       )
@@ -334,7 +334,7 @@ export async function validateVisualWorkingSource(
       createError(
         "candidate_parse_failed",
         "candidate",
-        "The edited Mermaid source could not be parsed by MermaidBox.",
+        "The edited Mermaid source could not be parsed by Mermaid Box.",
         undefined,
         errorMessage(error)
       )
@@ -678,6 +678,45 @@ function validateParsedStructure(parsed: FlowchartParseResult): string[] {
     }
     if (!containsRange(edge.statementRange, edge.connectorRange)) {
       problems.push(`${edgeName} connector is outside its statement`);
+    }
+  }
+
+  const subgraphIds = new Set<string>();
+  for (const [index, subgraph] of parsed.subgraphs.entries()) {
+    if (!subgraph.id.trim()) {
+      problems.push(`subgraph ${index} has an empty ID`);
+    }
+    if (subgraphIds.has(subgraph.id)) {
+      problems.push(`duplicate subgraph ID: ${subgraph.id}`);
+    }
+    subgraphIds.add(subgraph.id);
+    validateRange(source, subgraph.headerRange, `subgraph ${subgraph.id} header`, problems);
+    validateRange(source, subgraph.contentRange, `subgraph ${subgraph.id} content`, problems);
+    validateRange(source, subgraph.statementRange, `subgraph ${subgraph.id} statement`, problems);
+    validateRange(source, subgraph.endRange, `subgraph ${subgraph.id} end`, problems);
+    if (
+      subgraph.endRange.start < subgraph.contentRange.end ||
+      subgraph.statementRange.end < subgraph.endRange.end
+    ) {
+      problems.push(`subgraph ${subgraph.id} has invalid ranges`);
+    }
+    for (const memberId of subgraph.memberIds) {
+      if (!nodeIds.has(memberId)) {
+        problems.push(`subgraph ${subgraph.id} references missing node ${memberId}`);
+        continue;
+      }
+      const member = parsed.nodes.find((node) => node.id === memberId);
+      if (member?.subgraphId !== subgraph.id) {
+        problems.push(
+          `node ${memberId} does not have consistent subgraph membership`
+        );
+      }
+    }
+  }
+
+  for (const node of parsed.nodes) {
+    if (node.subgraphId !== null && !subgraphIds.has(node.subgraphId)) {
+      problems.push(`node ${node.id} references missing subgraph ${node.subgraphId}`);
     }
   }
 

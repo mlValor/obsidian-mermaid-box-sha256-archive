@@ -1,5 +1,50 @@
 # MermaidBox 架构说明
 
+## `0.3.0` 实施状态（2026-12-05）
+
+`0.3.0` 在现有 0.2 Viewer 上新增 Visual Mode-only 的经典 flowchart 编辑工作区：
+
+```text
+src/ui/visual-editor/workspace.ts
+  DOM 编辑控制器、标题工具条、Inspector、选择 overlay、锚点连线、
+  内联标签、源码抽屉、保存/冲突交互和大图降级
+
+src/core/visual-editor/flowchart/parser.ts
+  14 种 Mermaid 12.4 可渲染经典形状、线型/端点、边标签、
+  一层 subgraph、class 保护和不支持语法降级
+
+src/core/visual-editor/flowchart/operations.ts
+  节点、边、图方向、分组、多选批量删除和从选择创建分组到 SourceEdit[]
+
+src/adapters/obsidian/visual-mode-modal.ts
+  dirty close 拦截、单 Modal 生命周期和工作区销毁
+```
+
+运行数据流保持为：
+
+```text
+Markdown block
+  -> VisualEditorSession 工作副本
+  -> flowchart parser / operations
+  -> SourceEdit[] + protected-span 检查
+  -> 官方 Mermaid parse/render 候选验证
+  -> revision 检查
+  -> Editor.transaction 或 vault.process
+  -> 重新读取并刷新正式 block
+```
+
+编辑 overlay 位于 SVG 外部。节点/边/分组命中元素不写入 Mermaid SVG，
+并允许 Viewer 在空白、节点和边区域执行既有平移；锚点、按钮、表单和源码行
+通过 `data-mermaid-box-block-gesture` 与画布手势互斥。选择框和预览线在 rAF
+中根据真实 SVG client bounds 重新计算。
+
+大图策略：超过 150 节点或 250 边关闭锚点；超过 300 节点或 500 边拒绝进入
+结构编辑。该阈值只限制编辑 overlay，不影响普通 Mermaid 查看和导出。
+
+Mermaid 12.4 的 `(-Ellipse-)` 语法能通过 parser，但官方图形 handler 缺失，
+真实 renderer 会返回 `No such shape: ellipse`。因此 0.3 将其视为受保护只读语法，
+不作为可创建或可切换形状；其余 14 种经典形状经浏览器 harness 实际渲染验证。
+
 ## `0.2.0` 发布范围修订（2026-12-05）
 
 `0.2.0` 收敛为“Mermaid 交互画布 + 放大查看”版本。阅读视图、Live Preview、

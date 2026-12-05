@@ -13,7 +13,13 @@ const requiredFiles = [
   "visual-editor-0.2-baseline-unsupported.md",
   "visual-editor-0.2-baseline-invalid.md",
   "visual-editor-0.2-baseline-manual.md",
-  "visual-editor-0.2-baseline-variants.json"
+  "visual-editor-0.2-baseline-variants.json",
+  "visual-editor-0.3-shapes.md",
+  "visual-editor-0.3-edges.md",
+  "visual-editor-0.3-groups.md",
+  "visual-editor-0.3-protected.md",
+  "visual-editor-0.3-manual.md",
+  "visual-editor-0.3-performance.json"
 ];
 
 function assert(condition, message) {
@@ -32,9 +38,21 @@ const commentsFile = "visual-editor-0.2-baseline-comments.md";
 const tallFile = "visual-editor-0.2-baseline-tall.md";
 const unsupportedFile = "visual-editor-0.2-baseline-unsupported.md";
 const invalidFile = "visual-editor-0.2-baseline-invalid.md";
+const protectedFile = "visual-editor-0.3-protected.md";
+const performanceFile = "visual-editor-0.3-performance.json";
 
 const fixtureTexts = new Map();
-for (const file of [simpleFile, tallFile, commentsFile, unsupportedFile, invalidFile]) {
+for (const file of [
+  simpleFile,
+  tallFile,
+  commentsFile,
+  unsupportedFile,
+  invalidFile,
+  "visual-editor-0.3-shapes.md",
+  "visual-editor-0.3-edges.md",
+  "visual-editor-0.3-groups.md",
+  protectedFile
+]) {
   const text = await readFile(path.join(root, file), "utf8");
   fixtureTexts.set(file, text);
   const blocks = extractMermaidBlocks(text);
@@ -77,6 +95,12 @@ assert(unsupported.includes("subgraph"), "unsupported fixture must include subgr
 assert(unsupported.includes("classDef"), "unsupported fixture must include classDef");
 assert(unsupported.includes("%%{init"), "unsupported fixture must include init");
 
+const protectedText = fixtureTexts.get(protectedFile) ?? "";
+assert(
+  protectedText.includes("classDef") && protectedText.includes("click"),
+  "0.3 protected fixture must cover class and interaction statements"
+);
+
 const variantsPath = path.join(
   root,
   "visual-editor-0.2-baseline-variants.json"
@@ -95,7 +119,35 @@ assert(
   "trailingWhitespace variant must contain trailing spaces"
 );
 
-console.log(
-  `PASS visual editor 0.2 baseline: ${requiredFiles.length} fixtures, ` +
-    `${Object.keys(variants.sources).length} source variants`
+const performance = JSON.parse(
+  await readFile(path.join(root, performanceFile), "utf8")
 );
+for (const size of performance.sizes) {
+  const source = createPerformanceFlowchart(size.nodes, size.edges);
+  await mermaid.parse(source).catch((error) => {
+    throw new Error(
+      `Generated ${size.nodes}-node/${size.edges}-edge flowchart should parse: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+  });
+}
+
+console.log(
+  `PASS visual editor 0.2/0.3 baselines: ${requiredFiles.length} fixtures, ` +
+    `${Object.keys(variants.sources).length} source variants, ` +
+    `${performance.sizes.length} generated sizes`
+);
+
+function createPerformanceFlowchart(nodeCount, edgeCount) {
+  const lines = ["flowchart LR"];
+  for (let index = 0; index < nodeCount; index += 1) {
+    lines.push(`N${index}[Node ${index}]`);
+  }
+  for (let index = 0; index < edgeCount; index += 1) {
+    const from = index % nodeCount;
+    const to = (index * 17 + 1) % nodeCount;
+    lines.push(`N${from} --> N${to}`);
+  }
+  return lines.join("\n");
+}

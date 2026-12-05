@@ -1,11 +1,11 @@
-# MermaidBox
+# Mermaid Box
 
 An interactive Mermaid canvas and source workspace for Obsidian, powered by the
 bundled official Mermaid renderer.
 
 ## How it works
 
-MermaidBox bundles the official `mermaid` npm package and renders standard
+Mermaid Box bundles the official `mermaid` npm package and renders standard
 `mermaid` code blocks through two host integrations:
 
 - Reading view: a Markdown post-processor with sort order `-100` replaces the
@@ -38,13 +38,20 @@ plugin uses the integrations above instead.
 - Reading view and live preview use the same viewer implementation; live preview
   resolves the current editor through `editorInfoField` so split panes do not
   steal the wrong source file.
-- `0.2.0` exposes an enlarged view from Reading view and Live Preview. It starts
-  with pan/zoom interaction enabled and hides the per-viewer interaction toggle.
-- The repository also contains the tested foundations for conservative
-  flowchart source patches, SVG entity mapping, visual-editor sessions, undo/redo,
-  candidate validation, and transaction-based saving. These editing foundations
-  are not exposed as a structural editing UI in `0.2.0`; the editable Visual Mode
-  workflow moves to `0.3.0`.
+- `0.3.0` exposes Mermaid Box Visual Mode from Reading view and Live Preview. The
+  enlarged view starts with pan/zoom interaction enabled and keeps structural
+  editing off until the title-bar pencil button is activated.
+- Visual Mode editing is built around the standard fenced Mermaid source. A title
+  toolbar, selectable SVG entities, a right-side Inspector, four connection
+  anchors, create menus, undo/redo, a synchronized source drawer, and the native
+  save transaction work together without writing coordinates or editor state
+  back to the note.
+- The 0.3 editor covers classic flowchart nodes, solid/dotted/thick edges, all
+  Mermaid-supported endpoint markers, labels, one-level groups, and safe
+  read-only degradation for protected or unsupported syntax.
+- Every change is re-parsed against the local whitelist, rendered by the bundled
+  official Mermaid renderer, checked for source revision conflicts, and written
+  through one editor transaction or atomic vault update.
 - Reading view and Live Preview share one compact docked toolbar. Live Preview
   removes the native embedded-block edit action and reserves `</>` for Mermaid source.
 - Viewer actions use compact inline icons for expand, fit-width, and pan/zoom;
@@ -91,7 +98,7 @@ Copy these files into that folder after each build:
 Then enable the plugin in Obsidian:
 
 ```text
-Settings -> Community plugins -> Turn off restricted mode -> Enable MermaidBox
+Settings -> Community plugins -> Turn off restricted mode -> Enable Mermaid Box
 ```
 
 Open Obsidian developer tools with `Ctrl+Shift+I` to inspect errors.
@@ -112,7 +119,8 @@ fit-width/reset controls,
 keyboard zoom shortcuts, copy-source,
 SVG export, PNG 1x-5x export with the current theme background,
 SVG entity-mapping diagnostics, layout and observer diagnostics, lifecycle cycling,
-and mock host actions.
+all classic node-shape, edge-preset, group, and protected-syntax fixtures, and
+mock host actions.
 
 Optional query parameters make headless checks repeatable:
 
@@ -141,9 +149,14 @@ npm run test:visual-editor
 `npm run test:core` checks settings normalization, bilingual dictionary parity,
 language resolution, pure Mermaid renderer configuration, host contracts,
 viewer Mermaid-default/fit-width/zoom calculations, interaction-switch input
-routing, non-button tooltip regressions, source snapshot/edit range/protected-span
-invariants, flowchart whitelist parsing and compatibility classification, SVG entity mapping, visual-editor session and undo/redo behavior, basic flowchart source operations, block location/replacement, transaction-save coordination, export filename safety, SVG cleanup, and the foreignObject-to-text
-conversion used for rasterization-safe PNG exports without loading Obsidian.
+routing, non-button tooltip regressions, source snapshot/edit range
+invariants, flowchart whitelist parsing and compatibility classification, all
+classic node shapes, edge markers and labels, one-level groups, protected class
+statements, SVG entity mapping, visual-editor session and multi-selection
+undo/redo behavior, source operations, large-diagram tiers, the DOM Visual Mode
+workspace workflow, block location/replacement, transaction-save coordination,
+export filename safety, SVG cleanup, and the foreignObject-to-text conversion
+used for rasterization-safe PNG exports without loading Obsidian.
 
 `npm run test:mermaid` parses every Mermaid block under `test-vault/` with the
 bundled official Mermaid package. Notes marked
@@ -151,10 +164,12 @@ bundled official Mermaid package. Notes marked
 being treated as regressions. The suite also includes complex Flowchart, Grid
 Layout, UML, chart, beta, and railroad templates.
 
-`npm run test:visual-editor` validates the 0.2 regression fixtures and their
-LF, CRLF, and trailing-whitespace source variants. The manual checklist in
-`test-vault/visual-editor-0.2-baseline-manual.md` covers Obsidian behavior that
-cannot be proved by the Node test runner.
+`npm run test:visual-editor` validates the 0.2 viewing fixtures, the 0.3 shape,
+edge, group, and protected-syntax fixtures, LF/CRLF/trailing-whitespace source
+variants, and generated 50/150/300-node performance sources. The manual
+checklists in `test-vault/visual-editor-0.2-baseline-manual.md` and
+`test-vault/visual-editor-0.3-manual.md` cover Obsidian behavior that cannot be
+proved by the Node test runner.
 
 `main.js` is generated by esbuild and is intentionally ignored by Git.
 Attach it to a GitHub Release when publishing the plugin.
@@ -166,6 +181,8 @@ Attach it to a GitHub Release when publishing the plugin.
 - `Diagram colors`:
   - `Follow Obsidian` uses the current Obsidian light/dark palette.
   - `Official Mermaid default` uses Mermaid 12.4's official light/dark themes.
+- `Enable Visual Mode diagram editing`: shows the title-bar editor in Visual Mode.
+  Turning it off keeps the enlarged read-only viewer available.
 - `Language`: follows Obsidian by default, with English and Chinese overrides.
 - `Show startup notice`: shows the active Mermaid version when the plugin loads.
 
@@ -177,7 +194,7 @@ main.ts                  Plugin entry point, settings UI, and lifecycle assembly
 i18n.ts                  Compatibility barrel for the migrated i18n module
 mermaid-runtime.ts       Official Mermaid rendering plus Obsidian CSS sampling
 src/core/                Pure i18n, settings, renderer, source-edit models, flowchart parser, session, operations, validation, and save coordination
-src/ui/                  Pure DOM SVG parsing/entity mapping, DiagramViewer, viewport controls, and exports
+src/ui/                  Pure DOM SVG mapping, DiagramViewer, viewport controls, Visual Mode editor, and exports
 src/adapters/obsidian/   Reading/live views, shared surface, host actions, block transactions, save service, and language adapters
 src/adapters/browser/    Browser-side mock host for the dev harness
 src/types/               Shared host, source-editor, visual-session, visual-operation, validation, and save contracts without Obsidian types

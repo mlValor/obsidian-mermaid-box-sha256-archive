@@ -3,12 +3,17 @@ import type {
   SourceRange
 } from "../../../types/editor";
 import type {
+  FlowchartDirection,
+  FlowchartEdge,
+  FlowchartEdgeMarker,
   FlowchartEdgeKind,
+  FlowchartEdgeStroke,
   FlowchartNode,
   FlowchartNodeShape,
   FlowchartOperationFailure,
   FlowchartOperationResult,
-  FlowchartParseResult
+  FlowchartParseResult,
+  FlowchartSubgraph
 } from "../../../types/visual-operations";
 
 const EDGE_TOKENS: Record<FlowchartEdgeKind, string> = {
@@ -16,6 +21,26 @@ const EDGE_TOKENS: Record<FlowchartEdgeKind, string> = {
   line: "---",
   "dotted-arrow": "-.->",
   "thick-arrow": "==>"
+};
+
+const SHAPE_TOKENS: Record<
+  FlowchartNodeShape,
+  { readonly open: string; readonly close: string }
+> = {
+  rectangle: { open: "[", close: "]" },
+  rounded: { open: "(", close: ")" },
+  stadium: { open: "([", close: "])" },
+  subroutine: { open: "[[", close: "]]" },
+  cylinder: { open: "[(", close: ")]" },
+  circle: { open: "((", close: "))" },
+  "double-circle": { open: "(((", close: ")))" },
+  asymmetric: { open: ">", close: "]" },
+  diamond: { open: "{", close: "}" },
+  hexagon: { open: "{{", close: "}}" },
+  "parallelogram-right": { open: "[/", close: "/]" },
+  "parallelogram-left": { open: "[\\", close: "\\]" },
+  trapezoid: { open: "[/", close: "\\]" },
+  "trapezoid-inverted": { open: "[\\", close: "/]" }
 };
 
 const NODE_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.]*$/;
@@ -56,6 +81,78 @@ export function editFlowchartNodeLabel(
     ok: true,
     edits: [edit],
     description: `Update node ${nodeId} label`
+  };
+}
+
+export function changeFlowchartNodeShape(
+  parsed: FlowchartParseResult,
+  nodeId: string,
+  shape: FlowchartNodeShape,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const node = parsed.nodes.find((item) => item.id === nodeId);
+  if (!node) {
+    return failure("node_not_found", `Node ${nodeId} was not found in the parsed flowchart.`);
+  }
+  if (node.declarations.length > 1) {
+    return failure(
+      "ambiguous_node_declaration",
+      `Node ${nodeId} has multiple explicit declarations and cannot be edited safely.`
+    );
+  }
+  const declaration = node.declarations[0];
+  if (declaration) {
+    return {
+      ok: true,
+      edits: [
+        createEdit(
+          declaration.shapeRange,
+          renderNodeShape(declaration.label, shape),
+          operationId
+        )
+      ],
+      description: `Change node ${nodeId} shape to ${shape}`
+    };
+  }
+  const firstReference = node.references[0];
+  if (!firstReference) {
+    return failure("node_not_found", `Node ${nodeId} has no editable reference.`);
+  }
+  return {
+    ok: true,
+    edits: [
+      createInsertion(
+        firstReference.idRange.end,
+        renderNodeShape(node.label, shape),
+        operationId
+      )
+    ],
+    description: `Add ${shape} shape to implicit node ${nodeId}`
+  };
+}
+
+export function changeFlowchartDirection(
+  parsed: FlowchartParseResult,
+  direction: FlowchartDirection,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!parsed.header) {
+    return failure("diagram_not_editable", "The flowchart header is unavailable.");
+  }
+  return {
+    ok: true,
+    edits: [
+      createEdit(parsed.header.directionRange, direction, operationId)
+    ],
+    description: `Change flowchart direction to ${direction}`
   };
 }
 
@@ -153,6 +250,145 @@ export function changeFlowchartEdgeKind(
   };
 }
 
+export function changeFlowchartEdgeStyle(
+  parsed: FlowchartParseResult,
+  edgeIndex: number,
+  style: {
+    readonly stroke: FlowchartEdgeStroke;
+    readonly startMarker: FlowchartEdgeMarker;
+    readonly endMarker: FlowchartEdgeMarker;
+  },
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const edge = parsed.edges[edgeIndex];
+  if (!edge) {
+    return failure("edge_not_found", `Edge index ${edgeIndex} was not found.`);
+  }
+  if (
+    style.startMarker !== "none" &&
+    style.startMarker !== style.endMarker
+  ) {
+    return failure(
+      "invalid_connector",
+      "Mermaid requires matching start and end marker types."
+    );
+  }
+  const connector = buildConnector(style);
+  const replacement = edge.label
+    ? `${connector}|${quoteLabel(edge.label)}|`
+    : connector;
+  return {
+    ok: true,
+    edits: [createEdit(edge.connectorRange, replacement, operationId)],
+    description: `Change edge ${edgeIndex} connector style`
+  };
+}
+
+export function reverseFlowchartEdge(
+  parsed: FlowchartParseResult,
+  edgeIndex: number,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const edge = parsed.edges[edgeIndex];
+  if (!edge) {
+    return failure("edge_not_found", `Edge index ${edgeIndex} was not found.`);
+  }
+  const connector = buildConnector({
+    stroke: edge.stroke,
+    startMarker: edge.startMarker,
+    endMarker: edge.endMarker
+  });
+  const replacement = edge.label
+    ? `${connector}|${quoteLabel(edge.label)}|`
+    : connector;
+  const fromNode = parsed.nodes.find((node) => node.id === edge.fromId);
+  const toNode = parsed.nodes.find((node) => node.id === edge.toId);
+  const fromExpression = findEdgeEndpointExpression(edge, edge.fromRange, fromNode);
+  const toExpression = findEdgeEndpointExpression(edge, edge.toRange, toNode);
+  if (edge.fromId === edge.toId) {
+    return {
+      ok: true,
+      edits: [
+        createEdit(edge.connectorRange, replacement, `${operationId}-connector`)
+      ],
+      description: `Reverse self-loop edge ${edge.fromId}`
+    };
+  }
+  return {
+    ok: true,
+    edits: [
+      createEdit(
+        fromExpression,
+        parsed.source.slice(toExpression.start, toExpression.end),
+        `${operationId}-from`
+      ),
+      createEdit(
+        toExpression,
+        parsed.source.slice(fromExpression.start, fromExpression.end),
+        `${operationId}-to`
+      ),
+      createEdit(edge.connectorRange, replacement, `${operationId}-connector`)
+    ],
+    description: `Reverse edge ${edge.fromId} -> ${edge.toId}`
+  };
+}
+
+function findEdgeEndpointExpression(
+  edge: FlowchartEdge,
+  idRange: SourceRange,
+  node: FlowchartNode | undefined
+): SourceRange {
+  const declaration = node?.declarations.find(
+    (item) =>
+      item.statementRange.start === edge.statementRange.start &&
+      item.idRange.start === idRange.start
+  );
+  return declaration
+    ? {
+        ...idRange,
+        end: declaration.shapeRange.end,
+        endLine: declaration.shapeRange.endLine,
+        endColumn: declaration.shapeRange.endColumn
+      }
+    : idRange;
+}
+
+export function buildConnector(style: {
+  readonly stroke: FlowchartEdgeStroke;
+  readonly startMarker: FlowchartEdgeMarker;
+  readonly endMarker: FlowchartEdgeMarker;
+}): string {
+  const start =
+    style.startMarker === "arrow"
+      ? "<"
+      : style.startMarker === "circle"
+        ? "o"
+        : style.startMarker === "cross"
+          ? "x"
+          : "";
+  const prefix =
+    style.stroke === "dotted" ? "-." : style.stroke === "thick" ? "==" : "--";
+  const end =
+    style.endMarker === "arrow"
+      ? ">"
+      : style.endMarker === "circle"
+        ? "o"
+        : style.endMarker === "cross"
+          ? "x"
+          : style.stroke === "thick"
+            ? "="
+            : "-";
+  return `${start}${prefix}${end}`;
+}
+
 export function deleteFlowchartEdge(
   parsed: FlowchartParseResult,
   edgeIndex: number,
@@ -171,6 +407,71 @@ export function deleteFlowchartEdge(
     edits: [deleteLineEdit(parsed.source, edge.statementRange, operationId)],
     description: `Delete edge ${edge.fromId} -> ${edge.toId}`,
     affectedEdgeCount: 1
+  };
+}
+
+export function deleteFlowchartEntities(
+  parsed: FlowchartParseResult,
+  nodeIds: readonly string[],
+  edgeIndexes: readonly number[],
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+
+  const selectedNodeIds = new Set(nodeIds);
+  for (const nodeId of selectedNodeIds) {
+    if (!parsed.nodes.some((node) => node.id === nodeId)) {
+      return failure("node_not_found", `Node ${nodeId} was not found.`);
+    }
+  }
+  const selectedEdgeIndexes = new Set(edgeIndexes);
+  for (const edgeIndex of selectedEdgeIndexes) {
+    if (!parsed.edges[edgeIndex]) {
+      return failure("edge_not_found", `Edge index ${edgeIndex} was not found.`);
+    }
+  }
+
+  const statementRanges: SourceRange[] = [];
+  const affectedEdges = new Set<number>();
+  for (const nodeId of selectedNodeIds) {
+    const node = parsed.nodes.find((item) => item.id === nodeId);
+    if (!node) {
+      continue;
+    }
+    statementRanges.push(
+      ...node.declarations.map((declaration) => declaration.statementRange),
+      ...node.references.map((reference) => reference.statementRange)
+    );
+    parsed.edges.forEach((edge, index) => {
+      if (edge.fromId === nodeId || edge.toId === nodeId) {
+        affectedEdges.add(index);
+      }
+    });
+  }
+  for (const edgeIndex of selectedEdgeIndexes) {
+    affectedEdges.add(edgeIndex);
+  }
+  for (const edgeIndex of affectedEdges) {
+    const edge = parsed.edges[edgeIndex];
+    if (edge) {
+      statementRanges.push(edge.statementRange);
+    }
+  }
+
+  const uniqueRanges = deduplicateRanges(statementRanges);
+  return {
+    ok: true,
+    edits: uniqueRanges.map((range) =>
+      deleteLineEdit(parsed.source, range, operationId)
+    ),
+    description:
+      `Delete ${selectedNodeIds.size} node(s) and ` +
+      `${affectedEdges.size} edge(s)`,
+    affectedNodeCount: selectedNodeIds.size,
+    affectedEdgeCount: affectedEdges.size
   };
 }
 
@@ -260,7 +561,10 @@ export function addFlowchartEdge(
   input: {
     readonly fromId: string;
     readonly toId: string;
-    readonly kind: FlowchartEdgeKind;
+    readonly kind?: FlowchartEdgeKind;
+    readonly stroke?: FlowchartEdgeStroke;
+    readonly startMarker?: FlowchartEdgeMarker;
+    readonly endMarker?: FlowchartEdgeMarker;
     readonly label?: string;
   },
   operationId?: string
@@ -283,7 +587,23 @@ export function addFlowchartEdge(
   if (insertion === null) {
     return failure("unsafe_insertion_point", "No safe insertion point was found after the last editable statement.");
   }
-  const connector = `${EDGE_TOKENS[input.kind]}${label ? `|${quoteLabel(label)}|` : ""}`;
+  const style = input.stroke
+    ? {
+        stroke: input.stroke,
+        startMarker: input.startMarker ?? "none",
+        endMarker: input.endMarker ?? "arrow"
+      }
+    : edgeStyleFromKind(input.kind ?? "arrow");
+  if (
+    style.startMarker !== "none" &&
+    style.startMarker !== style.endMarker
+  ) {
+    return failure(
+      "invalid_connector",
+      "Mermaid requires matching start and end marker types."
+    );
+  }
+  const connector = `${buildConnector(style)}${label ? `|${quoteLabel(label)}|` : ""}`;
   return {
     ok: true,
     edits: [
@@ -293,7 +613,312 @@ export function addFlowchartEdge(
         operationId
       )
     ],
-    description: `Add edge ${input.fromId} -> ${input.toId}`
+    description: `Add edge ${input.fromId} -> ${input.toId}`,
+    createdEdgeIndex: parsed.edges.length
+  };
+}
+
+export function createFlowchartSubgraph(
+  parsed: FlowchartParseResult,
+  input: {
+    readonly title: string;
+    readonly subgraphId?: string;
+    readonly memberIds?: readonly string[];
+  },
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!isSafeLabel(input.title) || !input.title.trim()) {
+    return failure("invalid_label", "Subgraph titles cannot be empty or contain line breaks.");
+  }
+  const subgraphId = input.subgraphId ?? nextSubgraphId(parsed);
+  if (!NODE_ID_PATTERN.test(subgraphId)) {
+    return failure(
+      "invalid_node_id",
+      "Subgraph IDs must use letters, numbers, underscores, or dots."
+    );
+  }
+  if (parsed.subgraphs.some((subgraph) => subgraph.id === subgraphId)) {
+    return failure("duplicate_node_id", `Subgraph ${subgraphId} already exists.`);
+  }
+  const insertion = insertionPoint(parsed);
+  if (insertion === null) {
+    return failure("unsafe_insertion_point", "No safe subgraph insertion point was found.");
+  }
+  const eol = detectEol(parsed.source);
+  const memberIds = Array.from(new Set(input.memberIds ?? []));
+  const memberStatements: string[] = [];
+  const memberEdits: SourceEdit[] = [];
+  for (const nodeId of memberIds) {
+    const node = parsed.nodes.find((item) => item.id === nodeId);
+    if (!node) {
+      return failure("node_not_found", `Node ${nodeId} was not found.`);
+    }
+    if (node.subgraphId !== null) {
+      return failure(
+        "unsafe_subgraph_edit",
+        `Node ${nodeId} already belongs to subgraph ${node.subgraphId}.`
+      );
+    }
+    const declaration = node.declarations[0];
+    if (!declaration || node.declarations.length !== 1) {
+      return failure(
+        "unsafe_subgraph_edit",
+        "Creating a populated group requires one standalone declaration per node."
+      );
+    }
+    if (
+      parsed.edges.some(
+        (edge) =>
+          edge.statementRange.start === declaration.statementRange.start &&
+          edge.statementRange.end === declaration.statementRange.end
+      )
+    ) {
+      return failure(
+        "unsafe_subgraph_edit",
+        "A node declared together with an edge cannot be moved into a new group safely."
+      );
+    }
+    const statement = parsed.source.slice(
+      findLineStart(parsed.source, declaration.statementRange.start),
+      findLineEndIncludingEol(parsed.source, declaration.statementRange.end)
+    );
+    memberStatements.push(statement.replace(/(?:\r\n|\r|\n)$/, ""));
+    memberEdits.push(
+      deleteLineEdit(
+        parsed.source,
+        declaration.statementRange,
+        `${operationId}-move-${nodeId}`
+      )
+    );
+  }
+  const groupLines = [
+    `subgraph ${subgraphId}[${quoteLabel(input.title)}]`,
+    ...memberStatements,
+    "end"
+  ];
+  return {
+    ok: true,
+    edits: [
+      ...memberEdits,
+      createInsertion(
+        insertion,
+        `${eol}${groupLines.join(eol)}`,
+        operationId
+      )
+    ],
+    description:
+      memberIds.length > 0
+        ? `Create subgraph ${subgraphId} with ${memberIds.length} node(s)`
+        : `Create subgraph ${subgraphId}`,
+    createdSubgraphId: subgraphId
+  };
+}
+
+export function renameFlowchartSubgraph(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  title: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!isSafeLabel(title) || !title.trim()) {
+    return failure("invalid_label", "Subgraph titles cannot be empty or contain line breaks.");
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure("subgraph_not_found", `Subgraph ${subgraphId} was not found.`);
+  }
+  return {
+    ok: true,
+    edits: [
+      createEdit(
+        subgraph.headerRange,
+        `subgraph ${subgraph.id}[${quoteLabel(title)}]`,
+        operationId
+      )
+    ],
+    description: `Rename subgraph ${subgraphId}`
+  };
+}
+
+export function changeFlowchartSubgraphDirection(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  direction: FlowchartDirection,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure("subgraph_not_found", `Subgraph ${subgraphId} was not found.`);
+  }
+  const eol = detectEol(parsed.source);
+  return {
+    ok: true,
+    edits: [
+      subgraph.directionRange
+        ? createEdit(subgraph.directionRange, direction, operationId)
+        : createInsertion(
+            findLineEndIncludingEol(parsed.source, subgraph.headerRange.end),
+            `direction ${direction}${eol}`,
+            operationId
+          )
+    ],
+    description: `Change subgraph ${subgraphId} direction to ${direction}`
+  };
+}
+
+export function deleteFlowchartSubgraph(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure("subgraph_not_found", `Subgraph ${subgraphId} was not found.`);
+  }
+  return {
+    ok: true,
+    edits: [
+      deleteLineEdit(parsed.source, subgraph.headerRange, `${operationId}-header`),
+      deleteLineEdit(parsed.source, subgraph.endRange, `${operationId}-end`)
+    ],
+    description: `Remove subgraph ${subgraphId} while preserving its contents`
+  };
+}
+
+export function addFlowchartNodeToSubgraph(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  nodeId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure("subgraph_not_found", `Subgraph ${subgraphId} was not found.`);
+  }
+  const node = parsed.nodes.find((item) => item.id === nodeId);
+  if (!node) {
+    return failure("node_not_found", `Node ${nodeId} was not found.`);
+  }
+  if (node.subgraphId === subgraphId) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Node ${nodeId} is already in subgraph ${subgraphId}`
+    };
+  }
+  if (node.subgraphId !== null) {
+    return failure(
+      "unsafe_subgraph_edit",
+      `Node ${nodeId} already belongs to subgraph ${node.subgraphId}.`
+    );
+  }
+  const declaration = node.declarations[0];
+  if (!declaration || node.declarations.length !== 1) {
+    return failure(
+      "unsafe_subgraph_edit",
+      "Adding a member requires one safe standalone node declaration."
+    );
+  }
+  if (
+    parsed.edges.some(
+      (edge) =>
+        edge.statementRange.start === declaration.statementRange.start &&
+        edge.statementRange.end === declaration.statementRange.end
+    )
+  ) {
+    return failure(
+      "unsafe_subgraph_edit",
+      "A node declared together with an edge cannot be moved between groups safely."
+    );
+  }
+  const statement = parsed.source.slice(
+    findLineStart(parsed.source, declaration.statementRange.start),
+    findLineEndIncludingEol(parsed.source, declaration.statementRange.end)
+  );
+  const eol = detectEol(parsed.source);
+  return {
+    ok: true,
+    edits: [
+      deleteLineEdit(parsed.source, declaration.statementRange, `${operationId}-move`),
+      createInsertion(
+        subgraph.endRange.start,
+        statement.endsWith("\n") || statement.endsWith("\r")
+          ? statement
+          : `${statement}${eol}`,
+        `${operationId}-insert`
+      )
+    ],
+    description: `Add node ${nodeId} to subgraph ${subgraphId}`
+  };
+}
+
+export function removeFlowchartNodeFromSubgraph(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  nodeId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure("subgraph_not_found", `Subgraph ${subgraphId} was not found.`);
+  }
+  const node = parsed.nodes.find((item) => item.id === nodeId);
+  if (!node || node.subgraphId !== subgraphId) {
+    return failure("node_not_found", `Node ${nodeId} is not a member of ${subgraphId}.`);
+  }
+  const declaration = node.declarations.find(
+    (item) =>
+      item.statementRange.start >= subgraph.contentRange.start &&
+      item.statementRange.end <= subgraph.contentRange.end
+  );
+  if (!declaration || node.declarations.length !== 1) {
+    return failure(
+      "unsafe_subgraph_edit",
+      "Removing a member requires one standalone declaration inside the group."
+    );
+  }
+  const statement = parsed.source.slice(
+    findLineStart(parsed.source, declaration.statementRange.start),
+    findLineEndIncludingEol(parsed.source, declaration.statementRange.end)
+  );
+  const insertion = findLineEndIncludingEol(parsed.source, subgraph.endRange.end);
+  return {
+    ok: true,
+    edits: [
+      deleteLineEdit(parsed.source, declaration.statementRange, `${operationId}-move`),
+      createInsertion(
+        insertion,
+        statement.endsWith("\n") || statement.endsWith("\r")
+          ? statement
+          : `${statement}${detectEol(parsed.source)}`,
+        `${operationId}-insert`
+      )
+    ],
+    description: `Remove node ${nodeId} from subgraph ${subgraphId}`
   };
 }
 
@@ -330,19 +955,16 @@ function renderNode(
   label: string,
   shape: FlowchartNodeShape
 ): string {
+  return `${nodeId}${renderNodeShape(label, shape)}`;
+}
+
+function renderNodeShape(
+  label: string,
+  shape: FlowchartNodeShape
+): string {
   const quoted = quoteLabel(label);
-  switch (shape) {
-    case "rectangle":
-      return `${nodeId}[${quoted}]`;
-    case "rounded":
-      return `${nodeId}(${quoted})`;
-    case "stadium":
-      return `${nodeId}([${quoted}])`;
-    case "diamond":
-      return `${nodeId}{${quoted}}`;
-    default:
-      throw new Error("Unsupported flowchart node shape.");
-  }
+  const token = SHAPE_TOKENS[shape];
+  return `${token.open}${quoted}${token.close}`;
 }
 
 function nextNodeId(parsed: FlowchartParseResult): string {
@@ -352,6 +974,39 @@ function nextNodeId(parsed: FlowchartParseResult): string {
     index += 1;
   }
   return `node${index}`;
+}
+
+function nextSubgraphId(parsed: FlowchartParseResult): string {
+  const existing = new Set(parsed.subgraphs.map((subgraph) => subgraph.id));
+  let index = 1;
+  while (existing.has(`subgraph${index}`)) {
+    index += 1;
+  }
+  return `subgraph${index}`;
+}
+
+function edgeStyleFromKind(kind: FlowchartEdgeKind): {
+  readonly stroke: FlowchartEdgeStroke;
+  readonly startMarker: FlowchartEdgeMarker;
+  readonly endMarker: FlowchartEdgeMarker;
+} {
+  if (kind === "line") {
+    return { stroke: "normal", startMarker: "none", endMarker: "none" };
+  }
+  if (kind === "dotted-arrow") {
+    return { stroke: "dotted", startMarker: "none", endMarker: "arrow" };
+  }
+  if (kind === "thick-arrow") {
+    return { stroke: "thick", startMarker: "none", endMarker: "arrow" };
+  }
+  return { stroke: "normal", startMarker: "none", endMarker: "arrow" };
+}
+
+function findSubgraph(
+  parsed: FlowchartParseResult,
+  subgraphId: string
+): FlowchartSubgraph | null {
+  return parsed.subgraphs.find((subgraph) => subgraph.id === subgraphId) ?? null;
 }
 
 function insertionPoint(parsed: FlowchartParseResult): number | null {
@@ -369,6 +1024,9 @@ function insertionPoint(parsed: FlowchartParseResult): number | null {
     for (const declaration of node.declarations) {
       ranges.push(declaration.statementRange);
     }
+  }
+  for (const subgraph of parsed.subgraphs) {
+    ranges.push(subgraph.statementRange);
   }
   if (ranges.length === 0) {
     return null;

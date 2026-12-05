@@ -30,6 +30,10 @@ export function normalizeSettings(value: unknown): MermaidBoxSettings {
       stored.useOfficialRenderer,
       DEFAULT_SETTINGS.useOfficialRenderer
     ),
+    visualEditorEnabled: normalizeBoolean(
+      stored.visualEditorEnabled,
+      DEFAULT_SETTINGS.visualEditorEnabled
+    ),
     colorTheme: normalizeColorTheme(stored.colorTheme),
     language: isLanguageSetting(stored.language)
       ? stored.language

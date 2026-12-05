@@ -129,6 +129,51 @@ flowchart TB
     refresh --> verify[Verify round trip]
     verify --> done([Done])`
   },
+  shapes: {
+    source: `flowchart LR
+    rectangle[Rectangle]
+    rounded(Rounded)
+    stadium([Stadium])
+    subroutine[[Subroutine]]
+    cylinder[(Database)]
+    circle((Circle))
+    double(((Double circle)))
+    asymmetric>Asymmetric]
+    diamond{Diamond}
+    hexagon{{Hexagon}}
+    parallelogramRight[/Parallelogram right/]
+    parallelogramLeft[\\Parallelogram left\\]
+    trapezoid[/Trapezoid\\]
+    trapezoidInverted[\\Inverted trapezoid/]`
+  },
+  edges: {
+    source: `flowchart TB
+    A -->|Solid| B
+    B -.->|Dotted| C
+    C ==>|Thick| D
+    D <--> E
+    E o--o F
+    F --x G
+    G --- H
+    H -- Middle --> I`
+  },
+  groups: {
+    source: `flowchart LR
+    subgraph grp[Request group]
+      direction TB
+      A[Receive]
+      B[Validate]
+      A --> B
+    end
+    C[Respond]
+    B --> C`
+  },
+  protected: {
+    source: `flowchart LR
+    classDef accent fill:#eef,stroke:#66f
+    A[Styled]:::accent --> B[Target]
+    class A accent`
+  },
 
   invalid: {
     source: `flowchart TD
@@ -394,7 +439,7 @@ async function exportCurrentDiagramAsPng(
     });
     const result = await host.downloadFile({
       fileName: createExportFileName(
-        "MermaidBox Visual Harness",
+        "Mermaid Box Visual Harness",
         "png",
         `@${request.scale}x`
       ),
@@ -448,7 +493,7 @@ function createViewerActions(): DiagramViewerActions {
           background: currentPalette().background
         });
         void host.downloadFile({
-          fileName: createExportFileName("MermaidBox Visual Harness", "svg"),
+          fileName: createExportFileName("Mermaid Box Visual Harness", "svg"),
           mimeType: "image/svg+xml",
           data: exported.markup
         }).then((result) => {
@@ -809,7 +854,7 @@ downloadButton.addEventListener("click", () => {
 
 notifyButton.addEventListener("click", () => {
   void host
-    .notify({ level: "success", message: "Mock notification from MermaidBox." })
+    .notify({ level: "success", message: "Mock notification from Mermaid Box." })
     .then((result) => {
       setStatusFromResult("Notify", result);
     });

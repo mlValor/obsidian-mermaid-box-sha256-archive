@@ -111,6 +111,15 @@ export default class MermaidBoxPlugin extends Plugin {
         }
       })
     );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        const modal = this.visualModeModal;
+        const activeFile = this.app.workspace.getActiveFile();
+        if (modal && activeFile?.path !== modal.filePath) {
+          modal.close();
+        }
+      })
+    );
 
     if (this.settings.showStartupNotice) {
       this.showStatusNotice();
@@ -118,7 +127,7 @@ export default class MermaidBoxPlugin extends Plugin {
   }
 
   onunload(): void {
-    this.closeVisualMode();
+    this.closeVisualMode(true);
     for (const block of Array.from(this.readingBlocks)) {
       block.destroy();
     }
@@ -177,7 +186,7 @@ export default class MermaidBoxPlugin extends Plugin {
 
   applyRendererMode(): void {
     if (!this.settings.useOfficialRenderer) {
-      this.closeVisualMode();
+      this.closeVisualMode(true);
       for (const block of Array.from(this.readingBlocks)) {
         block.destroy();
       }
@@ -312,13 +321,19 @@ export default class MermaidBoxPlugin extends Plugin {
         "The bundled Mermaid renderer is disabled."
       );
     }
+    if (this.visualModeModal) {
+      return hostFailure(
+        "not_available",
+        "Close the current Visual Mode window before opening another diagram."
+      );
+    }
 
-    this.closeVisualMode();
     const modal = new VisualModeModal(this.app, {
       request,
       host: this.getHostActions(),
       getLanguage: () => this.getMermaidLanguage(),
       getColorTheme: () => this.getDiagramColorTheme(),
+      getVisualEditorEnabled: () => this.settings.visualEditorEnabled,
       onClosed: (closedModal) => {
         if (this.visualModeModal === closedModal) {
           this.visualModeModal = null;
@@ -330,10 +345,17 @@ export default class MermaidBoxPlugin extends Plugin {
     return { ok: true };
   }
 
-  private closeVisualMode(): void {
+  private closeVisualMode(force = false): void {
     const modal = this.visualModeModal;
-    this.visualModeModal = null;
-    modal?.close();
+    if (force) {
+      modal?.forceClose();
+    } else {
+      modal?.close();
+    }
+  }
+
+  closeActiveVisualMode(): void {
+    this.closeVisualMode();
   }
 
   private findMarkdownLeaf(filePath: string): WorkspaceLeaf | null {
@@ -412,6 +434,23 @@ class MermaidBoxSettingTab extends PluginSettingTab {
                 ? text.activeNotice(MERMAID_VERSION)
                 : text.disabledNotice
             );
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(text.visualEditorEnabledName)
+      .setDesc(text.visualEditorEnabledDesc)
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.visualEditorEnabled)
+          .onChange(async (value) => {
+            this.plugin.settings.visualEditorEnabled = value;
+            await this.plugin.saveSettings();
+            this.plugin.refreshAllDiagrams();
+            this.plugin.refreshLocalizedUi();
+            if (!value) {
+              this.plugin.closeActiveVisualMode();
+            }
           })
       );
 

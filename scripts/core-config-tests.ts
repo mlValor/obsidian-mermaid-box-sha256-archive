@@ -27,6 +27,7 @@ import {
   DiagramViewer,
   type DiagramViewerLabels
 } from "../src/ui/viewer/diagram-viewer";
+import { VisualEditorWorkspace } from "../src/ui/visual-editor/workspace";
 import type { HostSnapshot } from "../src/types/host";
 import {
   applySourceEdits,
@@ -39,11 +40,22 @@ import { parseFlowchart } from "../src/core/visual-editor/flowchart/parser";
 import {
   addFlowchartEdge,
   addFlowchartNode,
+  addFlowchartNodeToSubgraph,
+  changeFlowchartDirection,
   changeFlowchartEdgeKind,
+  changeFlowchartEdgeStyle,
+  changeFlowchartNodeShape,
+  changeFlowchartSubgraphDirection,
+  createFlowchartSubgraph,
   deleteFlowchartEdge,
+  deleteFlowchartEntities,
   deleteFlowchartNode,
+  deleteFlowchartSubgraph,
   editFlowchartEdgeLabel,
-  editFlowchartNodeLabel
+  editFlowchartNodeLabel,
+  removeFlowchartNodeFromSubgraph,
+  renameFlowchartSubgraph,
+  reverseFlowchartEdge
 } from "../src/core/visual-editor/flowchart/operations";
 import { VisualEditorSession } from "../src/core/visual-editor/session";
 import {
@@ -75,6 +87,15 @@ interface JsdomWindowLike {
   readonly XMLSerializer: new () => {
     serializeToString(node: Node): string;
   };
+  readonly MouseEvent: new (
+    type: string,
+    init?: MouseEventInit
+  ) => MouseEvent;
+  readonly KeyboardEvent: new (
+    type: string,
+    init?: KeyboardEventInit
+  ) => KeyboardEvent;
+  setTimeout(callback: () => void, delay?: number): number;
   close(): void;
 }
 
@@ -89,6 +110,23 @@ const { JSDOM } = nodeRequire("jsdom") as unknown as {
   JSDOM: JsdomConstructor;
 };
 
+const NODE_SHAPE_TEST_ORDER = [
+  "rectangle",
+  "rounded",
+  "stadium",
+  "subroutine",
+  "cylinder",
+  "circle",
+  "double-circle",
+  "asymmetric",
+  "diamond",
+  "hexagon",
+  "parallelogram-right",
+  "parallelogram-left",
+  "trapezoid",
+  "trapezoid-inverted"
+] as const;
+
 function testDefaults(): void {
   for (const value of [undefined, null, "invalid", [], 42]) {
     assert.deepEqual(normalizeSettings(value), DEFAULT_SETTINGS);
@@ -99,12 +137,14 @@ function testValidSettings(): void {
   assert.deepEqual(
     normalizeSettings({
       useOfficialRenderer: false,
+      visualEditorEnabled: false,
       colorTheme: "forest",
       language: "zh",
       showStartupNotice: true
     }),
     {
       useOfficialRenderer: false,
+      visualEditorEnabled: false,
       colorTheme: "forest",
       language: "zh",
       showStartupNotice: true
@@ -126,9 +166,14 @@ function testLegacyAndInvalidValues(): void {
   assert.equal(
     normalizeSettings({
       useOfficialRenderer: "false",
+      visualEditorEnabled: "false",
       showStartupNotice: 1
     }).showStartupNotice,
     DEFAULT_SETTINGS.showStartupNotice
+  );
+  assert.equal(
+    normalizeSettings({ visualEditorEnabled: "false" }).visualEditorEnabled,
+    DEFAULT_SETTINGS.visualEditorEnabled
   );
 }
 
@@ -846,6 +891,203 @@ function createTestEdit(
   return { range: { start, end }, replacement, origin };
 }
 
+async function testVisualEditorWorkspace(): Promise<void> {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+    url: "https://mermaid.test/"
+  });
+  const restoreGlobals = installMermaidDomGlobals(dom);
+  try {
+    const document = dom.window.document;
+    const host = document.createElement("div");
+    const title = document.createElement("div");
+    const viewerElement = document.createElement("div");
+    const viewport = document.createElement("div");
+    const rendered = document.createElement("div");
+    viewport.append(rendered);
+    viewerElement.append(viewport);
+    document.body.append(host, title);
+
+    const source = "flowchart LR\nA[Start] --> B[End]";
+    const svg = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "svg"
+    ) as SVGSVGElement;
+    svg.innerHTML = `
+      <g class="nodes">
+        <g class="node default" id="test-flowchart-A-0">
+          <g class="label">Start</g>
+        </g>
+        <g class="node default" id="test-flowchart-B-1">
+          <g class="label">End</g>
+        </g>
+      </g>
+      <g class="edgePaths">
+        <path class="flowchart-link" data-id="L_A_B_0"></path>
+      </g>
+    `;
+    const nodeA = svg.querySelector("#test-flowchart-A-0");
+    const nodeB = svg.querySelector("#test-flowchart-B-1");
+    const edge = svg.querySelector("path.flowchart-link");
+    assert.ok(nodeA && nodeB && edge);
+    for (const element of [svg, nodeA, nodeB, edge]) {
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          x: 10,
+          y: 10,
+          left: 10,
+          top: 10,
+          right: 110,
+          bottom: 50,
+          width: 100,
+          height: 40,
+          toJSON: () => ({})
+        })
+      });
+    }
+    rendered.append(svg);
+
+    const viewer = {
+      element: viewerElement,
+      viewport,
+      rendered,
+      setToolbarVisible: () => undefined
+    } as unknown as DiagramViewer;
+    const labels = getStrings("en", "en-US");
+    const block: MermaidBlockLocation = {
+      filePath: "notes/example.md",
+      blockFrom: 0,
+      blockTo: source.length,
+      sourceFrom: 0,
+      sourceTo: source.length
+    };
+    const changedSources: string[] = [];
+    const saveRequests: {
+      readonly originalSource: string;
+      readonly candidateSource: string;
+    }[] = [];
+    const workspace = new VisualEditorWorkspace({
+      hostElement: host,
+      titleElement: title,
+      viewer,
+      source,
+      block,
+      labels,
+      renderSource: async () => undefined,
+      saveSource: async (request) => {
+        saveRequests.push(request);
+        return {
+          ok: true,
+          block: request.block,
+          source: request.candidateSource,
+          revision: "saved-revision"
+        };
+      },
+      openSource: () => undefined,
+      copyText: async () => true,
+      onSourceChanged: (nextSource) => changedSources.push(nextSource),
+      onSaved: () => undefined
+    });
+
+    const editButton = title.querySelector<HTMLButtonElement>(
+      ".mermaid-box-visual-editor-edit-button"
+    );
+    assert.ok(editButton);
+    editButton.click();
+    await waitForDomTurn(dom);
+    assert.equal(workspace.isEditing, true);
+    const nodeHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(nodeHit);
+    nodeHit.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true })
+    );
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      "Node: A"
+    );
+    const edgeHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--edge"
+    );
+    assert.ok(edgeHit);
+    edgeHit.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true })
+    );
+    assert.match(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent ?? "",
+      /2 selected/
+    );
+
+    const refreshedNodeHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(refreshedNodeHit);
+    refreshedNodeHit.dispatchEvent(
+      new dom.window.MouseEvent("dblclick", { bubbles: true })
+    );
+    const inlineEditor = host.querySelector<HTMLInputElement>(
+      ".mermaid-box-visual-editor-inline-label"
+    );
+    assert.ok(inlineEditor);
+    inlineEditor.value = "Inline label";
+    inlineEditor.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "Enter"
+      })
+    );
+    await waitForDomTurn(dom);
+    assert.ok(changedSources.at(-1)?.includes('A["Inline label"]'));
+
+    const saveButton = host.querySelector<HTMLButtonElement>(
+      ".mermaid-box-visual-editor-save"
+    );
+    assert.ok(saveButton);
+    saveButton.click();
+    await waitForCondition(() => saveRequests.length === 1, dom);
+    await waitForCondition(() => !workspace.isEditing, dom);
+    assert.equal(
+      saveRequests[0]?.candidateSource,
+      changedSources.at(-1)
+    );
+    assert.equal(
+      host.querySelector<HTMLElement>(".mermaid-box-visual-editor-toolbar")
+        ?.hidden,
+      true
+    );
+    workspace.destroy();
+    assert.equal(host.childElementCount, 0);
+  } finally {
+    restoreGlobals();
+    dom.window.close();
+  }
+}
+
+function waitForDomTurn(dom: {
+  readonly window: JsdomWindowLike;
+}): Promise<void> {
+  return new Promise((resolve) => {
+    dom.window.setTimeout(resolve, 30);
+  });
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  dom: { readonly window: JsdomWindowLike }
+): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (predicate()) {
+      return;
+    }
+    await waitForDomTurn(dom);
+  }
+  throw new Error("Timed out waiting for a DOM condition.");
+}
+
 function testSourceModel(): void {
   const unicodeSource = 'flowchart LR\n A["中文😀"] --> B';
   const unicode = createTestSnapshot(unicodeSource);
@@ -1449,11 +1691,14 @@ export default async function runTests(): Promise<void> {
   testViewerZoom();
   testViewerChrome();
   testVisualModeViewerInteraction();
+  await testVisualEditorWorkspace();
   testSourceModel();
   testMermaidBlockLocation();
   testFlowchartParser();
   testFlowchartParserVariants();
   testFlowchartParserFallbacks();
+  testExtendedFlowchartGrammarAndOperations();
+  testFlowchartPerformanceTier();
   testSvgEntityMapping();
   testSvgEntityMappingVariants();
   testVisualEditorSession();
@@ -1578,23 +1823,20 @@ function testFlowchartParserFallbacks(): void {
   assert.equal(partial.compatibility, "partial");
   const reasonCodes = new Set(partial.reasons.map((reason) => reason.code));
   for (const expectedCode of [
-    "subgraph_not_supported",
-    "flowchart_style_not_supported",
-    "node_shape_not_supported",
     "edge_chain_not_supported",
     "node_group_not_supported",
     "duplicate_node_declaration"
   ]) {
     assert.ok(reasonCodes.has(expectedCode), expectedCode);
   }
-  assert.equal(partial.nodes.some((node) => node.id === "A"), false);
-  assert.equal(partial.nodes.some((node) => node.id === "B"), false);
-  assert.equal(partial.nodes.some((node) => node.id === "C"), false);
+  assert.equal(partial.nodes.some((node) => node.id === "A"), true);
+  assert.equal(partial.nodes.some((node) => node.id === "B"), true);
+  assert.equal(partial.nodes.some((node) => node.id === "C"), true);
+  assert.equal(partial.subgraphs[0]?.title, "hidden");
   const protectedText = partial.protectedSpans.map((span) =>
     partialSource.slice(span.range.start, span.range.end)
   );
-  assert.ok(protectedText.includes("subgraph hidden"));
-  assert.ok(protectedText.includes("C[[Store]]"));
+  assert.ok(protectedText.includes("classDef hot fill:#f00"));
   assert.ok(protectedText.includes("D --> E --> F"));
 
   const preview = parseFlowchart("sequenceDiagram\nAlice->>Bob: Hi");
@@ -1614,6 +1856,13 @@ function testFlowchartParserFallbacks(): void {
   const malformed = parseFlowchart("flowchart LR\nA[broken");
   assert.equal(malformed.compatibility, "invalid");
   assert.equal(malformed.reasons[0]?.code, "unterminated_node_label");
+
+  const unsupportedEllipse = parseFlowchart("flowchart LR\nA(-Ellipse-)");
+  assert.equal(unsupportedEllipse.compatibility, "partial");
+  assert.equal(
+    unsupportedEllipse.reasons[0]?.code,
+    "node_shape_not_supported"
+  );
 
   const multipleStatements = parseFlowchart("flowchart LR\nA --> B; C --> D");
   assert.equal(multipleStatements.compatibility, "partial");
@@ -1646,6 +1895,289 @@ function testFlowchartParserFallbacks(): void {
   const empty = parseFlowchart("");
   assert.equal(empty.compatibility, "invalid");
   assert.equal(empty.reasons[0]?.code, "missing_flowchart_header");
+}
+
+function testExtendedFlowchartGrammarAndOperations(): void {
+  const shapesSource = [
+    "flowchart LR",
+    "A[Rectangle]",
+    "B(Rounded)",
+    "C([Stadium])",
+    "D[[Subroutine]]",
+    "E[(Database)]",
+    "F((Circle))",
+    "G(((Double)))",
+    "I>Asymmetric]",
+    "J{Diamond}",
+    "K{{Hexagon}}",
+    String.raw`L[/Parallelogram right/]`,
+    String.raw`M[\Parallelogram left\]`,
+    String.raw`N[/Trapezoid\]`,
+    String.raw`O[\Inverted trapezoid/]`
+  ].join("\n");
+  const shapes = parseFlowchart(shapesSource);
+  assert.equal(shapes.compatibility, "full", JSON.stringify(shapes.reasons));
+  assert.deepEqual(
+    shapes.nodes.map((node) => node.shape),
+    [
+      "rectangle",
+      "rounded",
+      "stadium",
+      "subroutine",
+      "cylinder",
+      "circle",
+      "double-circle",
+      "asymmetric",
+      "diamond",
+      "hexagon",
+      "parallelogram-right",
+      "parallelogram-left",
+      "trapezoid",
+      "trapezoid-inverted"
+    ]
+  );
+  for (const [index, node] of shapes.nodes.entries()) {
+    const targetShape = NODE_SHAPE_TEST_ORDER[index % NODE_SHAPE_TEST_ORDER.length];
+    assert.ok(targetShape);
+    const shapeOperation = changeFlowchartNodeShape(
+      shapes,
+      node.id,
+      targetShape
+    );
+    assert.equal(shapeOperation.ok, true, `${node.id} -> ${targetShape}`);
+    if (shapeOperation.ok) {
+      const edited = applyFlowchartOperationPlan(shapes, shapeOperation.edits);
+      const reparsed = parseFlowchart(edited);
+      assert.equal(reparsed.compatibility, "full");
+      assert.equal(
+        reparsed.nodes.find((candidate) => candidate.id === node.id)?.shape,
+        targetShape
+      );
+    }
+  }
+
+  const connectors = parseFlowchart(
+    [
+      "flowchart LR",
+      "A -- middle --> B",
+      "B -. dotted .-> C",
+      "C == thick ==> D",
+      "D <--> E",
+      "E o--o F",
+      "F --x G"
+    ].join("\n")
+  );
+  assert.equal(connectors.compatibility, "full", JSON.stringify(connectors.reasons));
+  assert.deepEqual(
+    connectors.edges.map((edge) => [
+      edge.stroke,
+      edge.startMarker,
+      edge.endMarker,
+      edge.label
+    ]),
+    [
+      ["normal", "none", "arrow", "middle"],
+      ["dotted", "none", "arrow", "dotted"],
+      ["thick", "none", "arrow", "thick"],
+      ["normal", "arrow", "arrow", ""],
+      ["normal", "circle", "circle", ""],
+      ["normal", "none", "cross", ""]
+    ]
+  );
+
+  const grouped = parseFlowchart(
+    [
+      "flowchart LR",
+      "subgraph grp[Group]",
+      "direction TB",
+      "A[Start]",
+      "B[End]",
+      "A --> B",
+      "end",
+      "classDef accent fill:#f00",
+      "class A accent"
+    ].join("\n")
+  );
+  assert.equal(grouped.compatibility, "full", JSON.stringify(grouped.reasons));
+  assert.equal(grouped.subgraphs[0]?.id, "grp");
+  assert.equal(grouped.subgraphs[0]?.title, "Group");
+  assert.equal(grouped.subgraphs[0]?.direction, "TB");
+  assert.deepEqual(grouped.subgraphs[0]?.memberIds, ["A", "B"]);
+  assert.equal(grouped.nodes.every((node) => node.subgraphId === "grp"), true);
+  assert.equal(
+    grouped.protectedSpans.some((span) =>
+      grouped.source.slice(span.range.start, span.range.end).startsWith("classDef")
+    ),
+    true
+  );
+
+  const shapeParsed = parseFlowchart("flowchart LR\nA[Start] --> B[End]");
+  const shapeChange = changeFlowchartNodeShape(shapeParsed, "A", "hexagon");
+  assert.equal(shapeChange.ok, true);
+  if (shapeChange.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, shapeChange.edits);
+    assert.match(edited, /A\{\{"Start"\}\}/);
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
+  const directionChange = changeFlowchartDirection(shapeParsed, "RL");
+  assert.equal(directionChange.ok, true);
+  if (directionChange.ok) {
+    assert.match(
+      applyFlowchartOperationPlan(shapeParsed, directionChange.edits),
+      /^flowchart RL/
+    );
+  }
+
+  const edgeStyle = changeFlowchartEdgeStyle(shapeParsed, 0, {
+    stroke: "thick",
+    startMarker: "circle",
+    endMarker: "circle"
+  });
+  assert.equal(edgeStyle.ok, true);
+  if (edgeStyle.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, edgeStyle.edits);
+    assert.match(edited, /A\[Start\] o==o B\[End\]/);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.equal(reparsed.edges[0]?.startMarker, "circle");
+    assert.equal(reparsed.edges[0]?.endMarker, "circle");
+  }
+
+  const reversed = reverseFlowchartEdge(shapeParsed, 0);
+  assert.equal(reversed.ok, true);
+  if (reversed.ok) {
+    assert.match(
+      applyFlowchartOperationPlan(shapeParsed, reversed.edits),
+      /B\[End\] --> A\[Start\]/
+    );
+  }
+
+  const groupSource = [
+    "flowchart LR",
+    "subgraph grp[Group]",
+    "A[Start]",
+    "end",
+    "B[End]",
+    "A --> B"
+  ].join("\n");
+  const groupParsed = parseFlowchart(groupSource);
+  const rename = renameFlowchartSubgraph(groupParsed, "grp", "Renamed");
+  assert.equal(rename.ok, true);
+  if (rename.ok) {
+    const edited = applyFlowchartOperationPlan(groupParsed, rename.edits);
+    assert.match(edited, /subgraph grp\["Renamed"\]/);
+  }
+
+  const localDirection = changeFlowchartSubgraphDirection(groupParsed, "grp", "RL");
+  assert.equal(localDirection.ok, true);
+  if (localDirection.ok) {
+    const edited = applyFlowchartOperationPlan(groupParsed, localDirection.edits);
+    assert.match(edited, /subgraph grp\[Group\]\ndirection RL/);
+  }
+
+  const addMember = addFlowchartNodeToSubgraph(groupParsed, "grp", "B");
+  assert.equal(addMember.ok, true, JSON.stringify(addMember));
+  if (addMember.ok) {
+    const edited = applyFlowchartOperationPlan(groupParsed, addMember.edits);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full", JSON.stringify(reparsed.reasons));
+    assert.equal(reparsed.nodes.find((node) => node.id === "B")?.subgraphId, "grp");
+  }
+
+  const removeMember = removeFlowchartNodeFromSubgraph(groupParsed, "grp", "A");
+  assert.equal(removeMember.ok, true, JSON.stringify(removeMember));
+  if (removeMember.ok) {
+    const edited = applyFlowchartOperationPlan(groupParsed, removeMember.edits);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full", JSON.stringify(reparsed.reasons));
+    assert.equal(reparsed.nodes.find((node) => node.id === "A")?.subgraphId, null);
+  }
+
+  const createGroup = createFlowchartSubgraph(shapeParsed, { title: "New group" });
+  assert.equal(createGroup.ok, true);
+  if (createGroup.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, createGroup.edits);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.equal(reparsed.subgraphs[0]?.title, "New group");
+    const removeGroup = deleteFlowchartSubgraph(
+      reparsed,
+      reparsed.subgraphs[0]?.id ?? ""
+    );
+    assert.equal(removeGroup.ok, true);
+  }
+
+  const selectionGroupParsed = parseFlowchart(
+    "flowchart LR\nA[Start]\nB[End]\nA --> B"
+  );
+  const groupedFromSelection = createFlowchartSubgraph(selectionGroupParsed, {
+    title: "Selected",
+    memberIds: ["A", "B"]
+  });
+  assert.equal(groupedFromSelection.ok, true);
+  if (groupedFromSelection.ok) {
+    const edited = applyFlowchartOperationPlan(
+      selectionGroupParsed,
+      groupedFromSelection.edits
+    );
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full", JSON.stringify(reparsed.reasons));
+    assert.deepEqual(reparsed.subgraphs[0]?.memberIds, ["A", "B"]);
+    assert.equal(
+      reparsed.nodes.filter((node) => node.subgraphId !== null).length,
+      2
+    );
+  }
+
+  const batchParsed = parseFlowchart(
+    "flowchart LR\nA --> B\nB --> C\nC --> D"
+  );
+  const batchDelete = deleteFlowchartEntities(batchParsed, ["B"], [2]);
+  assert.equal(batchDelete.ok, true);
+  if (batchDelete.ok) {
+    assert.equal(batchDelete.affectedNodeCount, 1);
+    assert.equal(batchDelete.affectedEdgeCount, 3);
+    const edited = applyFlowchartOperationPlan(batchParsed, batchDelete.edits);
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+}
+
+function testFlowchartPerformanceTier(): void {
+  const source = createPerformanceFlowchart(300, 500);
+  const started = performance.now();
+  const parsed = parseFlowchart(source);
+  const parseDuration = performance.now() - started;
+  assert.equal(parsed.compatibility, "full", JSON.stringify(parsed.reasons));
+  assert.equal(parsed.nodes.length, 300);
+  assert.equal(parsed.edges.length, 500);
+
+  const operationStarted = performance.now();
+  const operation = editFlowchartNodeLabel(parsed, "N0", "Updated node");
+  assert.equal(operation.ok, true);
+  if (operation.ok) {
+    const edited = applyFlowchartOperationPlan(parsed, operation.edits);
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+  const operationDuration = performance.now() - operationStarted;
+  console.log(
+    `Performance tier: 300 nodes / 500 edges parsed in ` +
+      `${parseDuration.toFixed(1)}ms and edited in ` +
+      `${operationDuration.toFixed(1)}ms`
+  );
+}
+
+function createPerformanceFlowchart(nodeCount: number, edgeCount: number): string {
+  const lines = ["flowchart LR"];
+  for (let index = 0; index < nodeCount; index += 1) {
+    lines.push(`N${index}[Node ${index}]`);
+  }
+  for (let index = 0; index < edgeCount; index += 1) {
+    const from = index % nodeCount;
+    const to = (index * 17 + 1) % nodeCount;
+    lines.push(`N${from} --> N${to}`);
+  }
+  return lines.join("\n");
 }
 
 function testSvgEntityMappingVariants(): void {
@@ -1702,6 +2234,49 @@ function testSvgEntityMappingVariants(): void {
     "L_B_B_0"
   );
   dom.window.close();
+
+  const groupSource = "flowchart LR\nsubgraph grp[Group]\nend";
+  const grouped = parseFlowchart(groupSource);
+  const groupDom = new JSDOM(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <g class="cluster">
+        <g class="cluster-label">Group</g>
+      </g>
+    </svg>
+  `);
+  const groupRoot = groupDom.window.document.querySelector("svg");
+  assert.ok(groupRoot);
+  const groupMap = mapFlowchartSvgEntities(
+    grouped,
+    groupRoot as unknown as SVGSVGElement
+  );
+  assert.equal(groupMap.status, "mapped");
+  assert.equal(groupMap.groupsBySourceId.size, 1);
+  assert.equal(
+    groupMap.groupsBySourceId.get("group:grp")?.sourceEntityId,
+    "group:grp"
+  );
+  groupDom.window.close();
+
+  const ambiguousGroupDom = new JSDOM(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <g class="cluster"><g class="cluster-label">Group</g></g>
+      <g class="cluster"><g class="cluster-label">Group</g></g>
+    </svg>
+  `);
+  const ambiguousRoot = ambiguousGroupDom.window.document.querySelector("svg");
+  assert.ok(ambiguousRoot);
+  const ambiguousGroupMap = mapFlowchartSvgEntities(
+    grouped,
+    ambiguousRoot as unknown as SVGSVGElement
+  );
+  assert.equal(ambiguousGroupMap.status, "mapped");
+  assert.equal(ambiguousGroupMap.groupsBySourceId.size, 0);
+  assert.equal(
+    ambiguousGroupMap.reasons[0]?.code,
+    "group_binding_unavailable"
+  );
+  ambiguousGroupDom.window.close();
 }
 
 function testFlowchartOperations(): void {
@@ -1825,7 +2400,7 @@ function testFlowchartOperations(): void {
     assert.equal(missingNode.code, "node_not_found");
   }
 
-  const partial = parseFlowchart("flowchart LR\nsubgraph hidden\nend");
+  const partial = parseFlowchart("flowchart LR\nA --> B --> C");
   const partialOperation = addFlowchartNode(partial, {
     label: "Blocked",
     shape: "rectangle"
@@ -1975,6 +2550,17 @@ function testVisualEditorSession(): void {
   }
   assert.equal(mergeSession.state.operations.length, 1);
   assert.deepEqual(mergeSession.state.selection, { kind: "node", id: "B" });
+  const multiSelection = {
+    kind: "multi" as const,
+    id: "multiple" as const,
+    items: [
+      { kind: "node" as const, id: "A" },
+      { kind: "edge" as const, id: "A->B#1" }
+    ]
+  };
+  assert.equal(mergeSession.setSelection(multiSelection), true);
+  assert.deepEqual(mergeSession.state.selection, multiSelection);
+  assert.equal(mergeSession.setSelection(multiSelection), false);
 
   assert.equal(mergeSession.markSaved(), true);
   assert.equal(mergeSession.state.isDirty, false);
@@ -1995,7 +2581,7 @@ function testVisualEditorSession(): void {
   assert.equal(listenerCalls, 0);
 
   const partial = new VisualEditorSession({
-    snapshot: createTestSnapshot("flowchart LR\nsubgraph hidden\nend"),
+    snapshot: createTestSnapshot("flowchart LR\nA --> B --> C"),
     parseSource: parseFlowchart
   });
   const partialResult = partial.applyOperation({
@@ -2057,6 +2643,94 @@ async function testVisualValidation(): Promise<void> {
       assert.match(labelResult.renderedSvg, /<svg/);
       assert.equal(labelResult.appliedEdits.length, 1);
     }
+
+    const renderedShapes = [
+      "flowchart LR",
+      "rectangle[Rectangle]",
+      "rounded(Rounded)",
+      "stadium([Stadium])",
+      "subroutine[[Subroutine]]",
+      "cylinder[(Database)]",
+      "circle((Circle))",
+      "double(((Double circle)))",
+      "asymmetric>Asymmetric]",
+      "diamond{Diamond}",
+      "hexagon{{Hexagon}}",
+      String.raw`parallelogramRight[/Parallelogram right/]`,
+      String.raw`parallelogramLeft[\Parallelogram left\]`,
+      String.raw`trapezoid[/Trapezoid\]`,
+      String.raw`trapezoidInverted[\Inverted trapezoid/]`
+    ].join("\n");
+    const renderedShapeValidation = await validateVisualCandidateSource(
+      createValidationInput(source, [
+        createTestEdit(0, source.length, renderedShapes)
+      ])
+    );
+    assert.equal(
+      renderedShapeValidation.ok,
+      true,
+      renderedShapeValidation.ok
+        ? ""
+        : JSON.stringify(renderedShapeValidation.errors)
+    );
+    const ellipseValidation = await validateVisualCandidateSource(
+      createValidationInput(source, [
+        createTestEdit(0, source.length, "flowchart LR\nA(-Ellipse-)")
+      ])
+    );
+    assert.equal(ellipseValidation.ok, false);
+    if (!ellipseValidation.ok) {
+      assert.equal(
+        ellipseValidation.errors[0]?.code,
+        "candidate_not_editable"
+      );
+    }
+
+    const renderedEdges = [
+      "flowchart TB",
+      "A -->|Solid| B",
+      "B -.->|Dotted| C",
+      "C ==>|Thick| D",
+      "D <--> E",
+      "E o--o F",
+      "F --x G",
+      "G --- H"
+    ].join("\n");
+    const renderedEdgeValidation = await validateVisualCandidateSource(
+      createValidationInput(source, [
+        createTestEdit(0, source.length, renderedEdges)
+      ])
+    );
+    assert.equal(
+      renderedEdgeValidation.ok,
+      true,
+      renderedEdgeValidation.ok
+        ? ""
+        : JSON.stringify(renderedEdgeValidation.errors)
+    );
+
+    const renderedGroups = [
+      "flowchart LR",
+      "subgraph grp[Group]",
+      "direction TB",
+      "A[Start]",
+      "B[End]",
+      "A --> B",
+      "end",
+      "B --> C[Done]"
+    ].join("\n");
+    const renderedGroupValidation = await validateVisualCandidateSource(
+      createValidationInput(source, [
+        createTestEdit(0, source.length, renderedGroups)
+      ])
+    );
+    assert.equal(
+      renderedGroupValidation.ok,
+      true,
+      renderedGroupValidation.ok
+        ? ""
+        : JSON.stringify(renderedGroupValidation.errors)
+    );
 
     const changedSource = "flowchart LR\nA[Changed] -->|Yes| B[End]\n";
     const workingValidation = await validateVisualWorkingSource({
@@ -2148,7 +2822,7 @@ async function testVisualValidation(): Promise<void> {
 
     const partialCandidate = await validateVisualCandidateSource(
       createValidationInput(source, [
-        createTestEdit(0, source.length, "flowchart LR\nsubgraph hidden\nend")
+        createTestEdit(0, source.length, "flowchart LR\nA --> B --> C")
       ])
     );
     assert.equal(partialCandidate.ok, false);
@@ -2256,6 +2930,8 @@ function installMermaidDomGlobals(dom: { readonly window: JsdomWindowLike }): ()
     "DocumentFragment",
     "XMLSerializer",
     "WheelEvent",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
     "MutationObserver",
     "getComputedStyle",
     "DOMParser"
@@ -2370,7 +3046,7 @@ function testSvgEntityMapping(): void {
     height: 24
   });
 
-  const partial = parseFlowchart("flowchart LR\nsubgraph hidden\nend");
+  const partial = parseFlowchart("flowchart LR\nA --> B --> C");
   const degraded = mapFlowchartSvgEntities(
     partial,
     root as unknown as SVGSVGElement

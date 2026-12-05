@@ -40,7 +40,8 @@ const BLOCKED_INTERACTIVE_TARGETS = [
   "option",
   "[contenteditable='true']",
   ".mermaid-box-viewer-toolbar",
-  ".mermaid-box-viewer-footer"
+  ".mermaid-box-viewer-footer",
+  "[data-mermaid-box-block-gesture]"
 ].join(",");
 const INTERACTIVE_BLOCKED_TARGETS = BLOCKED_INTERACTIVE_TARGETS;
 

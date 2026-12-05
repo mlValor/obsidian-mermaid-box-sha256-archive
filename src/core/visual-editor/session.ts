@@ -282,5 +282,18 @@ function sameSelection(
   if (left === null || right === null) {
     return left === right;
   }
+  if (left.kind === "multi" || right.kind === "multi") {
+    if (left.kind !== "multi" || right.kind !== "multi") {
+      return false;
+    }
+    if (left.items.length !== right.items.length) {
+      return false;
+    }
+    return left.items.every(
+      (item, index) =>
+        item.kind === right.items[index]?.kind &&
+        item.id === right.items[index]?.id
+    );
+  }
   return left.kind === right.kind && left.id === right.id;
 }
