@@ -1,0 +1,74 @@
+name: Publish Mermaid Box 0.3 draft
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/publish-0.3.0.yml
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the prepared draft
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const owner = context.repo.owner
+            const repo = context.repo.repo
+            const tagName = '0.3.0'
+            const releaseName = 'Mermaid Box 0.3'
+            const requiredAssets = ['main.js', 'manifest.json', 'styles.css']
+
+            const tagRef = await github.rest.git.getRef({
+              owner,
+              repo,
+              ref: `tags/${tagName}`
+            })
+            let tagCommitSha = tagRef.data.object.sha
+            if (tagRef.data.object.type === 'tag') {
+              const annotatedTag = await github.rest.git.getTag({
+                owner,
+                repo,
+                tag_sha: tagRef.data.object.sha
+              })
+              tagCommitSha = annotatedTag.data.object.sha
+            }
+            core.info(`Verified tag ${tagName} points to commit ${tagCommitSha}`)
+
+            const releases = await github.paginate(
+              github.rest.repos.listReleases,
+              { owner, repo, per_page: 100 }
+            )
+            const candidates = releases.filter(release =>
+              release.draft &&
+              release.name === releaseName &&
+              (release.tag_name === tagName || release.tag_name.startsWith('untagged-'))
+            )
+            if (candidates.length !== 1) {
+              throw new Error(`Expected exactly one prepared 0.3 draft, found ${candidates.length}`)
+            }
+
+            const draft = candidates[0]
+            const assetNames = draft.assets.map(asset => asset.name).sort()
+            if (assetNames.join(',') !== requiredAssets.slice().sort().join(',')) {
+              throw new Error(`Unexpected draft assets: ${assetNames.join(', ')}`)
+            }
+            const emptyAssets = draft.assets.filter(asset => asset.size <= 0)
+            if (emptyAssets.length > 0) {
+              throw new Error(`Draft contains empty assets: ${emptyAssets.map(asset => asset.name).join(', ')}`)
+            }
+
+            const published = await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: draft.id,
+              tag_name: tagName,
+              name: releaseName,
+              draft: false
+            })
+            core.info(`Published ${published.data.html_url}`)
