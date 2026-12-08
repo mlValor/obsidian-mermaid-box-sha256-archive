@@ -2,13 +2,13 @@
 
 ## 发布基线
 
-- 最新稳定版本：`0.2.0`
-- `0.2.0` 标签提交：`94e4701`
-- `0.2.0` Release：https://github.com/mlValor/obsidian-mermaid-box/releases/tag/0.2.0
+- 最新稳定版本：`0.3.0`
+- `0.3.0` 标签提交：`68372a0`
+- `0.3.0` Release：https://github.com/mlValor/obsidian-mermaid-box/releases/tag/0.3.0
+- 上一个稳定版本：`0.2.0`，提交 `94e4701`
 - 历史稳定版本：`0.1.0`，提交 `c686642`，标签不可移动
-- 当前开发版本：产品 `0.3`，Obsidian 技术版本 `0.3.0`
-- 当前分支：`codex/0.3.0-visual-mode-flowchart-editor`
-- 当前状态：0.3.0 功能与发布自动化已准备；真实 Obsidian 手动矩阵待回填；尚未推送、打标签或发布
+- 当前分支：`main`
+- 当前状态：Mermaid Box `0.3` 已发布；等待提交 Obsidian Community Directory
 
 ## 0.3.0 目标
 
@@ -202,9 +202,7 @@ git diff --check              PASS（仅既有 CRLF 警告）
 
 ## 下一步
 
-1. 完全重启 Obsidian，回填 `test-vault/visual-editor-0.3-manual.md`。
-2. 修复真实宿主中发现的 P0/P1 问题并重新运行完整门槛。
-3. 合并到 `main`，推送并创建不可变 `0.3.0` tag；Release 标题使用 `Mermaid Box 0.3`。
-4. 检查 draft Release 的 attestation 和三个附件，发布 Release。
-5. 登录 `community.obsidian.md`，关联 GitHub 账号并提交插件。
-6. 不移动 `0.1.0` 和 `0.2.0` 标签。
+1. 登录 `community.obsidian.md`，关联 GitHub 账号并提交
+   `https://github.com/mlValor/obsidian-mermaid-box`。
+2. 根据目录自动审核结果修复问题；普通修复进入 `main`，累计后发布下一个 `0.4.0`。
+3. 不移动 `0.1.0`、`0.2.0` 和 `0.3.0` 标签。
