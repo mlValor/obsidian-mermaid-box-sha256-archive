@@ -11,6 +11,11 @@
 - GitHub Release 标题使用两段式产品版本，tag 保持 Obsidian 要求的 `x.y.0`。
 - CI 与 Release checkout 使用完整历史抓取，避免新合并提交在新仓库首次推送时
   因远端 ref 传播延迟导致按 SHA 抓取失败。
+- 实际 CI 运行确认仓库使用 Git SHA-256 对象格式；`actions/checkout@v4`
+  会先初始化 SHA-1 仓库，随后以 `mismatched algorithms` 失败。两个工作流已升级为
+  `actions/checkout@v7`，其会从 GitHub API 检测并使用 SHA-256 初始化。
+- CI 的 Node 20 与当前 Mermaid 12.4、undici 和 jsdom 依赖要求的 Node 22+
+  不兼容；工作流已改用 Node 24，与本地验证环境一致。
 
 ## 平台结论
 
@@ -30,6 +35,7 @@
 - `npm run test:visual-editor`：15 fixtures，3 source variants，3 generated sizes PASS
 - `npm run test:release`：PASS
 - `git diff --check`：待最终检查
+- GitHub Actions CI：SHA-256 checkout 修复已验证成功，Node 24 修复待最终运行
 
 ## 未完成
 

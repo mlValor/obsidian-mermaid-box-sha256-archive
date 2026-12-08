@@ -135,7 +135,7 @@ plugin uses the integrations above instead.
 ## Requirements
 
 - Obsidian desktop 1.8.7 or newer
-- Node.js LTS
+- Node.js 22.12 or newer (CI and Release use Node 24 LTS)
 - npm
 
 ## Install dependencies
