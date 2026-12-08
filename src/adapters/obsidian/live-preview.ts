@@ -10,6 +10,7 @@ import { createDiagramBaseName } from "./diagram-file-name";
 import { ObsidianDiagramSurface } from "./diagram-surface";
 import type { DiagramColorTheme } from "../../core/renderer";
 import type { HostActions, MermaidBlockLocation } from "../../types/host";
+import { createMermaidSourceSlice } from "../../core/visual-editor/fenced-source";
 
 const WIDGET_SELECTOR = ".cm-embed-block.cm-lang-mermaid";
 const HOST_CLASS = "mermaid-box-live-host";
@@ -306,13 +307,17 @@ export function createLivePreviewExtension(plugin: LivePreviewHost) {
             return null;
           }
 
-          const rawSource = doc.sliceString(contentStart, contentEnd);
+          const sourceSlice = createMermaidSourceSlice(
+            doc.sliceString(contentStart, contentEnd),
+            contentStart,
+            contentEnd
+          );
           return {
-            text: rawSource.replace(/\r?\n$/, ""),
+            text: sourceSlice.text,
             blockFrom: open.from,
             blockTo: close.to,
-            sourceFrom: contentStart,
-            sourceTo: contentEnd
+            sourceFrom: sourceSlice.sourceFrom,
+            sourceTo: sourceSlice.sourceTo
           };
         }
 

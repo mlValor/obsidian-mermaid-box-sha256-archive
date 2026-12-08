@@ -1,8 +1,10 @@
 import {
+  calculateFitPageViewport,
   calculateMermaidDefaultViewport,
   createInitialViewerState,
   VIEWPORT_MAX_SCALE,
   VIEWPORT_MIN_SCALE,
+  type ViewerFitMode,
   type ViewerContentSize,
   type ViewerViewportState
 } from "./viewer-state";
@@ -17,12 +19,15 @@ export interface DiagramViewerLabels {
   readonly visualMode: string;
   readonly interactionEnable: string;
   readonly interactionDisable: string;
+  readonly gridEnable: string;
+  readonly gridDisable: string;
   readonly zoomIn: string;
   readonly zoomOut: string;
   readonly fitWidth: string;
   readonly actualSize: string;
   readonly copySource: string;
   readonly exportMenu: string;
+  readonly exportMmd: string;
   readonly exportSvg: string;
   readonly exportPng: string;
   readonly exportPngScale: (scale: PngExportScale) => string;
@@ -32,7 +37,7 @@ export interface DiagramViewerLabels {
   readonly zoomStatus: (percent: number) => string;
   readonly canvasStatus: (
     percent: number,
-    fitMode: "default" | "actual" | "fit-width" | "manual"
+    fitMode: ViewerFitMode
   ) => string;
 }
 
@@ -45,6 +50,7 @@ export interface DiagramPngExportRequest {
 export interface DiagramViewerActions {
   readonly onVisualMode?: () => void;
   readonly onCopySource?: () => void;
+  readonly onExportMmd?: () => void;
   readonly onExportSvg?: () => void;
   readonly onExportPng?: (request: DiagramPngExportRequest) => void;
   readonly onOpenSource?: () => void;
@@ -54,12 +60,14 @@ export interface DiagramViewerOptions {
   readonly labels: DiagramViewerLabels;
   readonly actions?: DiagramViewerActions;
   readonly interaction?: DiagramViewerInteractionOptions;
+  readonly layoutMode?: "natural" | "fill";
   readonly onLayoutChange?: (state: ViewerViewportState) => void;
 }
 
 export interface DiagramViewerInteractionOptions {
   readonly enabledByDefault?: boolean;
   readonly showToggle?: boolean;
+  readonly gridEnabledByDefault?: boolean;
 }
 
 const MESSAGE_MIN_HEIGHT = 180;
@@ -77,6 +85,7 @@ export class DiagramViewer {
   private readonly toolbarActionsElement: HTMLElement;
   private readonly visualModeButton: HTMLButtonElement;
   private readonly interactionButton: HTMLButtonElement;
+  private readonly gridButton: HTMLButtonElement;
   private readonly zoomControlsElement: HTMLElement;
   private readonly zoomOutButton: HTMLButtonElement;
   private readonly zoomInButton: HTMLButtonElement;
@@ -85,6 +94,7 @@ export class DiagramViewer {
   private readonly copySourceButton: HTMLButtonElement;
   private readonly exportMenuElement: HTMLDetailsElement;
   private readonly exportMenuSummaryElement: HTMLElement;
+  private readonly exportMmdButton: HTMLButtonElement;
   private readonly exportSvgButton: HTMLButtonElement;
   private readonly exportPngGroupElement: HTMLFieldSetElement;
   private readonly exportPngLegendElement: HTMLLegendElement;
@@ -107,10 +117,13 @@ export class DiagramViewer {
   private labels: DiagramViewerLabels;
   private animationFrame: number | null = null;
   private layoutSignature = "";
+  private preservedViewForNextLayout: ViewerViewportState | null = null;
   private hasInteractiveContent = false;
   private toolbarExpanded = false;
   private interactionEnabled: boolean;
+  private gridEnabled: boolean;
   private readonly interactionToggleVisible: boolean;
+  private readonly layoutMode: "natural" | "fill";
   private destroyed = false;
 
   constructor(hostElement: HTMLElement, options: DiagramViewerOptions) {
@@ -119,8 +132,14 @@ export class DiagramViewer {
     this.actions = options.actions ?? {};
     this.interactionEnabled = options.interaction?.enabledByDefault === true;
     this.interactionToggleVisible = options.interaction?.showToggle !== false;
+    this.gridEnabled = options.interaction?.gridEnabledByDefault === true;
+    this.layoutMode = options.layoutMode === "fill" ? "fill" : "natural";
     this.rootElement = document.createElement("section");
     this.rootElement.className = "mermaid-box-viewer";
+    this.rootElement.classList.toggle(
+      "is-fill-mode",
+      this.layoutMode === "fill"
+    );
     this.rootElement.setAttribute("role", "group");
     const viewerLabelId = `mermaid-box-viewer-label-${nextViewerId++}`;
     this.viewerLabelElement = document.createElement("span");
@@ -159,6 +178,11 @@ export class DiagramViewer {
       "move"
     );
     this.interactionButton.setAttribute("aria-pressed", "false");
+    this.gridButton = createToolbarIconButton(
+      "mermaid-box-viewer-toolbar-button mermaid-box-viewer-toolbar-button--icon mermaid-box-viewer-grid-toggle",
+      "grid"
+    );
+    this.gridButton.setAttribute("aria-pressed", "false");
     this.zoomControlsElement = document.createElement("div");
     this.zoomControlsElement.className = "mermaid-box-viewer-zoom-controls";
     this.zoomOutButton = createToolbarButton(
@@ -180,6 +204,10 @@ export class DiagramViewer {
     this.copySourceButton = createToolbarButton(
       "mermaid-box-viewer-toolbar-button",
       "⧉"
+    );
+    this.exportMmdButton = createToolbarButton(
+      "mermaid-box-viewer-export-item",
+      "MMD"
     );
     this.exportSvgButton = createToolbarButton(
       "mermaid-box-viewer-export-item",
@@ -238,7 +266,11 @@ export class DiagramViewer {
     this.exportMenuSummaryElement.textContent = "⇩";
     const exportMenuContent = document.createElement("div");
     exportMenuContent.className = "mermaid-box-viewer-export-menu-content";
-    exportMenuContent.append(this.exportSvgButton, this.exportPngGroupElement);
+    exportMenuContent.append(
+      this.exportMmdButton,
+      this.exportSvgButton,
+      this.exportPngGroupElement
+    );
     this.exportMenuElement.append(
       this.exportMenuSummaryElement,
       exportMenuContent
@@ -247,6 +279,7 @@ export class DiagramViewer {
     this.toolbarActionsElement.append(
       this.visualModeButton,
       this.interactionButton,
+      this.gridButton,
       this.fitWidthButton,
       this.actualSizeButton,
       this.copySourceButton,
@@ -309,6 +342,7 @@ export class DiagramViewer {
             this.scheduleLayout();
           });
     this.resizeObserver?.observe(this.viewportElement);
+    this.resizeObserver?.observe(this.rootElement);
     this.refreshLayout();
   }
 
@@ -318,6 +352,14 @@ export class DiagramViewer {
 
   get rendered(): HTMLElement {
     return this.renderedElement;
+  }
+
+  get viewport(): HTMLElement {
+    return this.viewportElement;
+  }
+
+  get toolbar(): HTMLElement {
+    return this.toolbarElement;
   }
 
   get layoutState(): ViewerViewportState {
@@ -338,6 +380,23 @@ export class DiagramViewer {
 
   setActualSize(): void {
     this.viewportController.setActualSize();
+  }
+
+  resetView(): void {
+    this.viewportController.resetView();
+  }
+
+  get gridBackgroundEnabled(): boolean {
+    return this.gridEnabled;
+  }
+
+  toggleGridBackground(): void {
+    this.setGridBackgroundEnabled(!this.gridEnabled);
+  }
+
+  setGridBackgroundEnabled(enabled: boolean): void {
+    this.gridEnabled = enabled;
+    this.syncGridControl();
   }
 
   showStatus(message: string, tone: DiagramViewerStatusTone = "info"): void {
@@ -366,12 +425,14 @@ export class DiagramViewer {
     this.toolbarToggleButton.setAttribute("aria-label", labels.toolbarToggle);
     setButtonLabel(this.visualModeButton, labels.visualMode);
     this.syncInteractionControl();
+    this.syncGridControl();
     setButtonLabel(this.zoomOutButton, labels.zoomOut);
     setButtonLabel(this.zoomInButton, labels.zoomIn);
     setButtonLabel(this.fitWidthButton, labels.fitWidth);
     setButtonLabel(this.actualSizeButton, labels.actualSize);
     setButtonLabel(this.copySourceButton, labels.copySource);
     setButtonLabel(this.exportMenuSummaryElement, labels.exportMenu);
+    setButtonLabel(this.exportMmdButton, labels.exportMmd);
     setButtonLabel(this.exportSvgButton, labels.exportSvg);
     this.exportPngLegendElement.textContent = labels.exportPng;
     this.syncPngScaleControl();
@@ -381,7 +442,31 @@ export class DiagramViewer {
   }
 
   refreshLayout(): void {
+    this.preservedViewForNextLayout = null;
     this.updateLayout(true);
+  }
+
+  /**
+   * Refreshes SVG measurements without replacing the user's camera state.
+   * Visual editor operations must not jump back to the default fit whenever
+   * Mermaid re-renders after a source edit.
+   */
+  refreshLayoutPreservingView(
+    previousState: ViewerViewportState = this.layoutState
+  ): void {
+    this.preservedViewForNextLayout = previousState;
+    this.updateLayout(true, previousState);
+  }
+
+  preserveViewForNextLayout(
+    previousState: ViewerViewportState = this.layoutState
+  ): void {
+    this.preservedViewForNextLayout = previousState;
+  }
+
+  setToolbarVisible(visible: boolean): void {
+    this.toolbarElement.hidden = !visible;
+    this.scheduleLayout();
   }
 
   destroy(): void {
@@ -422,11 +507,16 @@ export class DiagramViewer {
     this.bindAction(this.interactionButton, () => {
       this.setInteractionEnabled(!this.interactionEnabled);
     });
+    this.bindAction(this.gridButton, () => this.toggleGridBackground());
     this.bindAction(this.zoomOutButton, () => this.zoomOut());
     this.bindAction(this.zoomInButton, () => this.zoomIn());
     this.bindAction(this.fitWidthButton, () => this.fitWidth());
     this.bindAction(this.actualSizeButton, () => this.setActualSize());
     this.bindAction(this.copySourceButton, () => this.actions.onCopySource?.());
+    this.bindAction(this.exportMmdButton, () => {
+      this.closeExportMenu();
+      this.actions.onExportMmd?.();
+    });
     this.bindAction(this.exportSvgButton, () => {
       this.closeExportMenu();
       this.actions.onExportSvg?.();
@@ -537,6 +627,24 @@ export class DiagramViewer {
     this.interactionButton.disabled = !this.hasInteractiveContent;
   }
 
+  private syncGridControl(): void {
+    const enabled = this.gridEnabled;
+    this.gridButton.setAttribute("aria-pressed", String(enabled));
+    this.gridButton.setAttribute(
+      "aria-label",
+      enabled ? this.labels.gridDisable : this.labels.gridEnable
+    );
+    this.gridButton.classList.toggle(
+      "is-active",
+      enabled && this.hasInteractiveContent
+    );
+    this.gridButton.disabled = !this.hasInteractiveContent;
+    this.viewportElement.classList.toggle(
+      "mermaid-box-viewer-grid-enabled",
+      enabled && this.hasInteractiveContent
+    );
+  }
+
   private closeExportMenu(): void {
     this.exportMenuElement.open = false;
   }
@@ -562,9 +670,11 @@ export class DiagramViewer {
     this.visualModeButton.hidden = !canVisualMode;
     this.visualModeButton.disabled = !canTransform || !canVisualMode;
     this.syncInteractionControl();
+    this.syncGridControl();
     this.copySourceButton.disabled = this.actions.onCopySource === undefined;
     this.openSourceButton.hidden = this.actions.onOpenSource === undefined;
     this.openSourceButton.disabled = this.actions.onOpenSource === undefined;
+    this.exportMmdButton.disabled = this.actions.onExportMmd === undefined;
     this.exportSvgButton.disabled =
       !canTransform || this.actions.onExportSvg === undefined;
     const pngExportDisabled =
@@ -574,9 +684,10 @@ export class DiagramViewer {
     this.exportPngButton.disabled = pngExportDisabled;
 
     const canExport =
-      canTransform &&
-      (this.actions.onExportSvg !== undefined ||
-        this.actions.onExportPng !== undefined);
+      this.actions.onExportMmd !== undefined ||
+      (canTransform &&
+        (this.actions.onExportSvg !== undefined ||
+          this.actions.onExportPng !== undefined));
     this.exportMenuSummaryElement.tabIndex = canExport ? 0 : -1;
     this.exportMenuSummaryElement.setAttribute(
       "aria-disabled",
@@ -599,20 +710,23 @@ export class DiagramViewer {
     });
   }
 
-  private updateLayout(force: boolean): void {
+  private updateLayout(
+    force: boolean,
+    preservedState: ViewerViewportState | null | undefined =
+      this.preservedViewForNextLayout
+  ): void {
     if (this.destroyed) {
       return;
     }
 
-    const viewportWidth = Math.max(
-      1,
-      this.viewportElement.clientWidth || this.rootElement.clientWidth
-    );
+    const measurements = this.readViewportMeasurements();
+    const viewportWidth = measurements.width;
+    const viewportHeight = measurements.height;
     const content = readSvgContentSize(this.renderedElement);
     this.hasInteractiveContent = content !== null;
     const signature = content
-      ? `${viewportWidth}:${content.width}:${content.height}:svg`
-      : `${viewportWidth}:message`;
+      ? `${this.layoutMode}:${viewportWidth}:${viewportHeight}:${content.width}:${content.height}:svg`
+      : `${this.layoutMode}:${viewportWidth}:${viewportHeight}:message`;
 
     if (!force && signature === this.layoutSignature) {
       return;
@@ -620,18 +734,45 @@ export class DiagramViewer {
     this.layoutSignature = signature;
 
     if (!content) {
+      this.preservedViewForNextLayout = null;
       this.applyMessageLayout(viewportWidth);
       return;
     }
 
-    const layout = calculateMermaidDefaultViewport(content, viewportWidth);
+    const layout =
+      this.layoutMode === "fill"
+        ? calculateFitPageViewport(content, viewportWidth, viewportHeight, {
+            horizontalPadding: 24,
+            verticalPadding: 24
+          })
+        : calculateMermaidDefaultViewport(content, viewportWidth);
     this.renderedElement.classList.remove("is-message");
     this.renderedElement.style.width = `${content.width}px`;
     this.renderedElement.style.height = `${content.height}px`;
-    this.viewportElement.style.height = `${layout.state.viewportHeight}px`;
-    this.rootElement.dataset.fitMode = layout.state.fitMode;
+    if (this.layoutMode === "fill") {
+      this.viewportElement.style.removeProperty("height");
+    } else {
+      this.viewportElement.style.height = `${layout.state.viewportHeight}px`;
+    }
+    const nextState =
+      preservedState &&
+      preservedState.contentWidth > 0 &&
+      preservedState.contentHeight > 0
+        ? {
+            ...preservedState,
+            viewportWidth,
+            viewportHeight:
+              this.layoutMode === "fill"
+                ? viewportHeight
+                : preservedState.viewportHeight,
+            contentWidth: content.width,
+            contentHeight: content.height
+          }
+        : layout.state;
+    this.preservedViewForNextLayout = null;
+    this.rootElement.dataset.fitMode = nextState.fitMode;
     this.viewportController.setEnabled(true);
-    this.viewportController.setLayoutState(layout.state);
+    this.viewportController.setLayoutState(nextState);
   }
 
   private applyMessageLayout(viewportWidth: number): void {
@@ -643,14 +784,61 @@ export class DiagramViewer {
       MESSAGE_MIN_HEIGHT,
       MESSAGE_MAX_HEIGHT
     );
-    this.viewportElement.style.height = `${messageHeight}px`;
+    if (this.layoutMode === "fill") {
+      this.viewportElement.style.removeProperty("height");
+    } else {
+      this.viewportElement.style.height = `${messageHeight}px`;
+    }
     this.rootElement.dataset.fitMode = "default";
+    this.renderedElement.style.removeProperty("transform");
     this.viewportController.setEnabled(false);
     this.viewportController.setLayoutState({
       ...createInitialViewerState(),
       viewportWidth,
-      viewportHeight: messageHeight
+      viewportHeight:
+        this.layoutMode === "fill"
+          ? this.readViewportMeasurements().height
+          : messageHeight
     });
+  }
+
+  private readViewportMeasurements(): {
+    readonly width: number;
+    readonly height: number;
+  } {
+    const rootWidth = this.rootElement.clientWidth;
+    const rootHeight = this.rootElement.clientHeight;
+    const viewportWidth = this.viewportElement.clientWidth;
+    const viewportHeight = this.viewportElement.clientHeight;
+    if (this.layoutMode !== "fill") {
+      return {
+        width: Math.max(1, viewportWidth || rootWidth),
+        height: Math.max(1, viewportHeight || rootHeight)
+      };
+    }
+
+    const toolbarHeight = this.toolbarElement.hidden
+      ? 0
+      : this.toolbarElement.getBoundingClientRect().height;
+    const footerHeight = this.footerElement.hidden
+      ? 0
+      : this.footerElement.getBoundingClientRect().height;
+    const measuredWidth = Math.max(1, viewportWidth, rootWidth);
+    const measuredHeight = Math.max(
+      1,
+      viewportHeight,
+      rootHeight - toolbarHeight - footerHeight
+    );
+    return {
+      width:
+        measuredWidth >= 80
+          ? measuredWidth
+          : Math.max(320, Math.round(window.innerWidth * 0.75)),
+      height:
+        measuredHeight >= 80
+          ? measuredHeight
+          : Math.max(320, Math.round(window.innerHeight * 0.6))
+    };
   }
 }
 
@@ -673,7 +861,7 @@ function createToolbarButton(
   return button;
 }
 
-type ToolbarIconName = "expand" | "fit-width" | "move";
+type ToolbarIconName = "expand" | "fit-width" | "grid" | "move";
 
 function createToolbarIconButton(
   className: string,
@@ -692,6 +880,20 @@ function createToolbarIcon(iconName: ToolbarIconName): SVGSVGElement {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   svg.dataset.icon = iconName;
+
+  if (iconName === "grid") {
+    for (const y of [5, 12, 19]) {
+      for (const x of [5, 12, 19]) {
+        const dot = document.createElementNS(namespace, "circle");
+        dot.setAttribute("cx", String(x));
+        dot.setAttribute("cy", String(y));
+        dot.setAttribute("r", "1.35");
+        dot.setAttribute("fill", "currentColor");
+        svg.append(dot);
+      }
+    }
+    return svg;
+  }
 
   const paths =
     iconName === "expand"

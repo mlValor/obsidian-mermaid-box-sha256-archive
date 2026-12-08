@@ -12,7 +12,7 @@ export interface SvgEntityBounds {
 
 export interface SvgEntityBinding {
   readonly sourceEntityId: string;
-  readonly kind: "node" | "edge";
+  readonly kind: "node" | "edge" | "group";
   readonly svgElement: SVGElement;
   readonly labelElement: Element | null;
   getLocalBounds(): SvgEntityBounds | null;
@@ -29,6 +29,7 @@ export interface SvgEntityMap {
   readonly bindings: readonly SvgEntityBinding[];
   readonly nodesBySourceId: ReadonlyMap<string, SvgEntityBinding>;
   readonly edgesBySourceId: ReadonlyMap<string, SvgEntityBinding>;
+  readonly groupsBySourceId: ReadonlyMap<string, SvgEntityBinding>;
   readonly reasons: readonly SvgEntityMappingReason[];
 }
 
@@ -220,7 +221,15 @@ export function mapFlowchartSvgEntities(
         );
       }
       usedEdgeIds.add(actual.dataId);
-      const sourceEntityId = `edge:${edge.fromId}->${edge.toId}#${index + 1}`;
+      const globalIndex = parsed.edges.indexOf(edge);
+      if (globalIndex < 0) {
+        return degraded(
+          "edge_index_missing",
+          `Edge ${edge.fromId} -> ${edge.toId} was not present in the parsed edge list.`
+        );
+      }
+      const sourceEntityId =
+        `edge:${edge.fromId}->${edge.toId}#${globalIndex + 1}`;
       const binding = createSvgEntityBinding(
         sourceEntityId,
         "edge",
@@ -249,11 +258,51 @@ export function mapFlowchartSvgEntities(
     }
   }
 
+  const groupsBySourceId = new Map<string, SvgEntityBinding>();
+  const groupElements = Array.from(root.querySelectorAll<SVGGElement>("g.cluster"));
+  for (const subgraph of parsed.subgraphs) {
+    const matches = groupElements.filter((element) => {
+      const title = element.querySelector(
+        ".cluster-label, .cluster-label text, text"
+      )?.textContent;
+      return normalizeComparableText(title ?? "") ===
+        normalizeComparableText(subgraph.title);
+    });
+    if (matches.length !== 1) {
+      return {
+        status: "mapped",
+        bindings,
+        nodesBySourceId,
+        edgesBySourceId,
+        groupsBySourceId,
+        reasons: [
+          {
+            code: "group_binding_unavailable",
+            message: `Subgraph ${subgraph.id} could not be mapped uniquely.`
+          }
+        ]
+      };
+    }
+    const element = matches[0];
+    if (!element) {
+      continue;
+    }
+    const binding = createSvgEntityBinding(
+      `group:${subgraph.id}`,
+      "group",
+      element,
+      element.querySelector(".cluster-label")
+    );
+    groupsBySourceId.set(binding.sourceEntityId, binding);
+    bindings.push(binding);
+  }
+
   return {
     status: "mapped",
     bindings,
     nodesBySourceId,
     edgesBySourceId,
+    groupsBySourceId,
     reasons: []
   };
 }
@@ -265,7 +314,7 @@ function extractNodeSourceId(element: Element): string | null {
 
 function createSvgEntityBinding(
   sourceEntityId: string,
-  kind: "node" | "edge",
+  kind: "node" | "edge" | "group",
   element: SVGElement,
   labelElement: Element | null
 ): SvgEntityBinding {
@@ -317,8 +366,9 @@ function validBounds(bounds: {
     !Number.isFinite(bounds.y) ||
     !Number.isFinite(bounds.width) ||
     !Number.isFinite(bounds.height) ||
-    bounds.width <= 0 ||
-    bounds.height <= 0
+    bounds.width < 0 ||
+    bounds.height < 0 ||
+    (bounds.width === 0 && bounds.height === 0)
   ) {
     return null;
   }
@@ -340,6 +390,7 @@ function degraded(code: string, message: string): SvgEntityMap {
     bindings: [],
     nodesBySourceId: new Map(),
     edgesBySourceId: new Map(),
+    groupsBySourceId: new Map(),
     reasons: [{ code, message }]
   };
 }

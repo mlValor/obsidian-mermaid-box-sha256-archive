@@ -40,7 +40,8 @@ const BLOCKED_INTERACTIVE_TARGETS = [
   "option",
   "[contenteditable='true']",
   ".mermaid-box-viewer-toolbar",
-  ".mermaid-box-viewer-footer"
+  ".mermaid-box-viewer-footer",
+  "[data-mermaid-box-block-gesture]"
 ].join(",");
 const INTERACTIVE_BLOCKED_TARGETS = BLOCKED_INTERACTIVE_TARGETS;
 
@@ -64,6 +65,8 @@ export class ViewportController {
   private spacePressed = false;
   private suppressNextClick = false;
   private clickSuppressionTimer: number | null = null;
+  private transformFrame: number | null = null;
+  private paintRefreshTimer: number | null = null;
   private enabled = false;
   private gestureInteractionEnabled = false;
   private destroyed = false;
@@ -102,6 +105,7 @@ export class ViewportController {
       true
     );
     this.viewportElement.addEventListener("click", this.handleClick, true);
+    this.viewportElement.addEventListener("auxclick", this.handleClick, true);
     document.addEventListener("wheel", this.handleWheel, {
       passive: false,
       capture: true
@@ -252,6 +256,14 @@ export class ViewportController {
     this.destroyed = true;
     this.cancelPointer();
     this.clearClickSuppression();
+    if (this.transformFrame !== null) {
+      window.cancelAnimationFrame(this.transformFrame);
+      this.transformFrame = null;
+    }
+    if (this.paintRefreshTimer !== null) {
+      window.clearTimeout(this.paintRefreshTimer);
+      this.paintRefreshTimer = null;
+    }
     document.removeEventListener(
       "pointerdown",
       this.handlePointerDown,
@@ -278,6 +290,7 @@ export class ViewportController {
       true
     );
     this.viewportElement.removeEventListener("click", this.handleClick, true);
+    this.viewportElement.removeEventListener("auxclick", this.handleClick, true);
     document.removeEventListener("wheel", this.handleWheel, true);
     this.viewportElement.removeEventListener("keydown", this.handleKeyDown);
     this.viewportElement.removeEventListener("keyup", this.handleKeyUp);
@@ -303,12 +316,6 @@ export class ViewportController {
       return;
     }
 
-    if (event.button === 1) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-
     if (event.pointerType === "touch") {
       if (this.isBlockedInteractiveTarget(event.target)) {
         return;
@@ -322,6 +329,9 @@ export class ViewportController {
     }
 
     event.stopPropagation();
+    if (event.button === 1) {
+      event.preventDefault();
+    }
     this.beginSinglePointer(event);
   };
 
@@ -351,6 +361,9 @@ export class ViewportController {
     this.dragDistance = Math.hypot(deltaX, deltaY);
     if (!this.dragging && this.dragDistance >= this.dragThreshold) {
       this.dragging = true;
+      // Capture only after a real drag starts. Capturing on pointerdown routes
+      // the following click to the viewport and can swallow node selection.
+      this.capturePointer(event.pointerId);
       this.updateCursorState();
     }
 
@@ -553,7 +566,6 @@ export class ViewportController {
     this.dragDistance = 0;
     this.dragging = false;
     this.pinchActive = false;
-    this.capturePointer(event.pointerId);
     this.updateCursorState();
   }
 
@@ -623,7 +635,7 @@ export class ViewportController {
       return !this.isBlockedInteractiveTarget(target);
     }
 
-    if (event.button !== 0) {
+    if (event.button !== 0 && event.button !== 1) {
       return false;
     }
 
@@ -644,8 +656,9 @@ export class ViewportController {
 
   private setState(state: ViewerViewportState): void {
     this.state = state;
-    this.applyTransform();
     this.onStateChange?.(this.state);
+    this.scheduleTransformApply();
+    this.schedulePaintRefresh();
   }
 
   private zoomFromViewportCenter(scale: number): void {
@@ -734,18 +747,42 @@ export class ViewportController {
   }
 
   private applyTransform(): void {
-    this.renderedElement.style.setProperty(
-      "--mermaid-box-scale",
-      String(getViewerDisplayScale(this.state))
-    );
-    this.renderedElement.style.setProperty(
-      "--mermaid-box-translate-x",
-      `${this.state.translateX}px`
-    );
-    this.renderedElement.style.setProperty(
-      "--mermaid-box-translate-y",
-      `${this.state.translateY}px`
-    );
+    this.renderedElement.style.transform =
+      `translate(${this.state.translateX}px, ${this.state.translateY}px) ` +
+      `scale(${getViewerDisplayScale(this.state)})`;
+  }
+
+  private scheduleTransformApply(): void {
+    if (this.transformFrame !== null) {
+      return;
+    }
+    this.transformFrame = window.requestAnimationFrame(() => {
+      this.transformFrame = null;
+      this.applyTransform();
+    });
+  }
+
+  private schedulePaintRefresh(): void {
+    if (this.paintRefreshTimer !== null) {
+      window.clearTimeout(this.paintRefreshTimer);
+    }
+    this.paintRefreshTimer = window.setTimeout(() => {
+      this.paintRefreshTimer = null;
+      if (this.destroyed) {
+        return;
+      }
+      this.applyTransform();
+      const scale = getViewerDisplayScale(this.state);
+      this.renderedElement.style.transform =
+        `translate(${this.state.translateX}px, ${this.state.translateY}px) ` +
+        `scale(${scale * 1.000001})`;
+      this.renderedElement.getBoundingClientRect();
+      window.requestAnimationFrame(() => {
+        if (!this.destroyed) {
+          this.applyTransform();
+        }
+      });
+    }, 80);
   }
 
   private suppressClickAfterDrag(): void {

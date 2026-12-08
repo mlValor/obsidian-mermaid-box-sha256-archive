@@ -19,7 +19,8 @@ MermaidBox 的目标是：在 Obsidian 中接管标准 `mermaid` fenced code blo
 7. 用户界面支持英文、中文以及跟随 Obsidian 当前语言。
 8. 渲染失败时显示可读错误，并保留用户源码和恢复编辑的能力。
 
-`0.1.0` 是已发布基线，标签指向 `c686642`。不得移动、删除或重新指向已发布标签。后续版本必须通过新的版本号和新的标签发布。
+`0.1.0` 是首个已发布基线，标签指向 `c686642`。`0.2.0` 标签指向 `94e4701`。
+不得移动、删除或重新指向已发布标签。后续版本必须通过新的版本号和新的标签发布。
 
 ## 2. 源码是唯一真源
 
@@ -150,11 +151,14 @@ git config user.email "37582945+mlValor@users.noreply.github.com"
 
 1. 功能分支默认使用 `codex/` 前缀。
 2. 用户未明确授权时，不强制推送、不重写远程历史、不删除远程分支或标签。
-3. 已发布标签不可移动。版本变化遵循语义化版本。
-4. 版本发布使用仓库现有 `npm version` 流程，确保 `package.json`、`manifest.json` 和 `versions.json` 一致。
-5. GitHub Release 至少包含 `main.js`、`manifest.json`、`styles.css`。
-6. 提交前检查暂存内容，禁止提交 `node_modules/`、构建缓存、日志、密钥或机器专属配置。
-7. 提交信息应说明用户可感知的变化，不写“update files”之类无意义描述。
+3. 产品里程碑对外使用两段式 `x.y`，例如 `0.3`、`0.4`。
+4. Obsidian 要求 manifest、Git tag 和 GitHub Release tag 使用 `x.y.z` 且完全一致；里程碑使用 `x.y.0`，Release 标题可使用 `x.y`。
+5. 普通小修复默认进入 `main`，不单独创建 patch Release 或 tag，积累后发布下一个 `x.(y+1).0`。仅紧急兼容或安全修复可例外使用 `x.y.z`。
+6. 已发布标签不可移动。版本变化遵循语义化版本。
+7. 版本发布使用仓库现有 `npm version` 流程，确保 `package.json`、`manifest.json` 和 `versions.json` 一致，并运行 `npm run test:release`。
+8. GitHub Release 至少包含 `main.js`、`manifest.json`、`styles.css`。
+9. 提交前检查暂存内容，禁止提交 `node_modules/`、构建缓存、日志、密钥或机器专属配置。
+10. 提交信息应说明用户可感知的变化，不写“update files”之类无意义描述。
 
 ## 10. 第三方代码、参考与许可证
 

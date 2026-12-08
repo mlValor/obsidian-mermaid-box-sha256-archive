@@ -2,97 +2,209 @@
 
 ## 发布基线
 
-- 版本：`0.1.0`
-- 标签：`0.1.0`
-- 提交：`c686642`
-- 状态：已发布基线
+- 最新稳定版本：`0.2.0`
+- `0.2.0` 标签提交：`94e4701`
+- `0.2.0` Release：https://github.com/mlValor/obsidian-mermaid-box/releases/tag/0.2.0
+- 历史稳定版本：`0.1.0`，提交 `c686642`，标签不可移动
+- 当前开发版本：产品 `0.3`，Obsidian 技术版本 `0.3.0`
+- 当前分支：`codex/0.3.0-visual-mode-flowchart-editor`
+- 当前状态：0.3.0 功能与发布自动化已准备；真实 Obsidian 手动矩阵待回填；尚未推送、打标签或发布
 
-## 当前发布候选
+## 0.3.0 目标
 
-- 版本：`0.2.0`
-- 标签：尚未创建
-- 范围：交互画布、复制/导出、源码入口和放大查看
-- 状态：发布文件与自动验证收尾中
+在不改变普通 Mermaid 查看、平移和缩放体验的前提下，让用户从 Visual Mode
+进入 flowchart 编辑状态，通过 Inspector、创建菜单、锚点和内联标签编辑标准
+Mermaid 源码，并在官方 Mermaid 验证通过后安全写回原 fenced code block。
 
-## 当前规划
+## 已完成
 
-- 日期：2026-12-05
-- 路线图：`.agent/requests/2026-12-03-visual-editor-0.2-0.4-roadmap.md`
-- 0.2 实施计划：`.agent/requests/2026-12-03-visual-editor-0.2-implementation-plan.md`
-- 架构决策：`.agent/decisions/0001-visual-editor-source-patch-architecture.md`
-- 状态：`0.2.0` 范围冻结为交互画布与放大查看；结构化可视化编辑顺延到 `0.3.0`；版本发布收尾中
-- 产品形态：默认 Mermaid 交互画布 + 放大查看；不采用代码/预览双栏
-- 交互方向：默认画布支持平移、缩放、适配、复位、复制源码和 PNG/SVG 导出；结构编辑不在 `0.2.0` 暴露
-- 架构方向：官方 Mermaid 渲染 + 自研无损源码补丁编辑器，不持久化坐标，不直接复制 GPL 实现，不以 Visimer 作为运行时依赖
-- 验证方向：开发期浏览器 harness 与 Obsidian 适配层共用 core/ui；每完成一组关键能力立即做 Obsidian 薄切片验证
+- 用户可见展示名改为 `Mermaid Box`；插件 ID、包名、仓库名、安装目录和内部标识保持兼容。
+- Visual Mode 对兼容 flowchart 自动进入编辑；不可编辑图型静默保留普通查看，不再要求标题栏铅笔按钮。
+- 放大 Modal 使用固定高度 fill 画布，标题、工具条和状态栏固定，外层不产生 Modal 级滚动条。
+- 边链解析为独立物理边，支持选择、标签/线型编辑和单段删除；中间段删除会安全拆分语句。
+- Live Preview 尾换行已纳入 source slice 契约，修复自动编辑时 `sourceFrom/sourceTo`
+  长度不一致导致 Modal 空白的问题。
+- 不满足完整编辑条件或超过结构编辑阈值的图型不再创建 Visual Editor Workspace，
+  直接使用普通 fill Viewer；sequenceDiagram 等图型的 1% 空白画布问题已消除。
+- 缩放/平移 transform 按帧合并并在停止后强制同步重绘；实体悬浮层不再通过
+  `aria-label` 触发 Obsidian 黑色注释框；工具条显隐会重新测量 fill 画布。
+- 关闭放大面板直接丢弃工作 session，不写入笔记；可编辑 flowchart 在面板存活期间
+  始终处于编辑态，保存后仍停留在编辑态，不再出现“保存/放弃/继续编辑”取消对话框。
+- Visual Editor 工作区为工具条、画布主体、下方面板调整柄、源码抽屉和状态栏固定了
+  `grid-row` `1/2/3/4/5`。查看态隐藏工具条时，画布不再被 CSS Grid 自动排布挤到 `auto` 行，
+  修复退出编辑后 viewport 高度变成 `0px`、状态栏贴在顶部的真实宿主空白问题。
+- 节点、边和分组命中层已移入 `.mermaid-box-rendered` 世界容器，与 SVG 共用同一
+  `translate + scale` transform；滚轮缩放和平移不再依赖逐帧重算独立浮层坐标。
+- Mermaid 异步渲染完成后，宿主会显式调用 `refreshRenderedEntities()`；首次打开
+  可编辑 flowchart 不再需要点击 Source 才建立节点/边/分组命中层。
+- 鼠标/笔在节点上按下时不再提前把 pointer capture 绑到 viewport；只有移动超过
+  拖拽阈值、真正开始平移后才捕获，避免原生 click 被 viewport 吞掉导致节点选择
+  偶发失效。拖动开始后仍会抑制误触 click。
+- Mermaid YAML frontmatter 可作为受限配置区解析，`config.layout` 等官方配置不会
+  阻止 flowchart 进入 Visual Mode；图级 Inspector 可最小化编辑
+  `config.flowchart.curve`，其余 frontmatter 保持原样。
+- 编辑工具条、左侧图形库、右侧 Inspector、窄屏底部 Inspector、源码抽屉和状态栏。
+- 兼容 flowchart 的 Visual Mode 直接进入编辑；`Source` 按钮只切换下方只读工作源码
+  抽屉，不再承担进入编辑的职责。
+- Delete/Backspace 快速删除当前节点、连线或分组；文本输入控件聚焦时不拦截。
+- “移出分组/移除成员”与“删除分组”语义区分并在 Inspector 中显示说明。
+- 左侧图形库、右侧 Inspector、下方源码抽屉均可拖动调整尺寸，并设置合理上下限。
+- 线型、起点、终点和箭头统一为符号按钮，新建连线对话框也不再使用文字下拉框。
+- 图形库覆盖 Mermaid 12.4 `shapesDefs` 的 53 个官方 flowchart shape short name；
+  经典 14 种 bracket 形状继续兼容，全部官方 shape 已通过真实浏览器 SVG 渲染。
+- 节点、连线和分组 Inspector 支持填充色、边框/线条色、文字颜色和线条宽度；
+  写回标准 `style`/`linkStyle`，不引入第二套样式模型。
+- 连线选择 ID 统一使用解析结果的全局边索引；同一 from/to 的多条边、边链和
+  self-loop 均可独立选择、修改颜色/粗细/线型并 Delete 删除。
+- 节点锚点拖回自身可创建标准 Mermaid self-loop；未越过 8px 阈值的静止点击仍
+  不创建边。
+- 新增/连线/样式操作重新渲染后使用 `refreshLayoutPreservingView()` 保留当前
+  缩放、fit mode 和平移，不再跳回居中视图。
+- 线型、起点和终点改为紧凑符号下拉；左侧 64 个形状按钮改为内联 SVG 图标，
+  不再因 `clip-path` 丢失边框。
+- 节点悬浮/选中时显示分组成员拖拽柄，可拖入分组、拖出到空白或直接移动到另一个
+  分组；所有移动仍只生成标准 Mermaid 源码编辑。
+- 分组 Inspector 移除不稳定的方向下拉；图级方向仍保留。
+- 节点和分组 ID 可编辑；节点 ID 改名级联更新声明、引用、边端点、`style` target
+  和已解析的 `class` 引用，并作为单个 Undo 操作。
+- `linkStyle default` 作为可继承的默认连线样式解析；单边覆盖会创建独立
+  `linkStyle N`，不会删除默认规则。
+- 连线线型、起点 marker 和终点 marker 使用完整的 Mermaid 12.4 合法组合生成；
+  非空起点与终点会成对使用相同 marker，因为 Mermaid 只在这种组合下绘制
+  start marker；终点单边 arrow/circle/cross 仍可独立配置。
+- 渲染错误卡片新增错误文本复制按钮。
+- 源码抽屉开关会保留当前 scale、fit mode 和 translation。
+- 分组成员拖拽增加 grabbing 光标和跟随指针的虚线节点 ghost。
+- 放大 Modal 标题栏支持指针拖动，关闭按钮仍保持独立交互。
+- 分组、边、节点命中层使用显式层级，按节点 > 连线 > 分组选择；分组完整背景
+  可点击，Mermaid 原生分组标题保持可见。
+- 图级 Inspector 支持全部 Mermaid 12.4 flowchart curve 值，并可恢复 Mermaid 默认。
+- 跨组边命中宽度增加并围绕细线居中扩展；单轴尺寸为 0 的水平/垂直路径仍可建立
+  命中层，避免分组覆盖或细线命中框偏侧导致无法选中。
+- 鼠标左键和滚轮键按住都可拖动画布。
+- 中文 curve/stroke/marker 选项使用 `中文(englishValue)` 格式；当
+  `config.layout: elk` 时 curve 控件禁用并说明 Mermaid ELK 会忽略该配置。
+- 图级 Inspector 可选择 Mermaid 默认 ELK 或 Dagre；未显式写 layout 时按
+  Mermaid 12.4 默认 ELK 处理，仅 Dagre 启用 curve。`TB` 与 `TD` 是同一
+  自上而下方向的别名。
+- Viewer 与 Visual Editor 工具栏提供共享的背景网点开关；网点只属于查看状态，
+  不写入 Markdown。外层导出菜单和画布右键菜单均提供 MMD，右键 Copy 区域只包含
+  Mermaid 源码与 2× PNG 图表图片。
+- 放大 Visual Mode 默认开启网点；普通 Reading view 和 Live Preview 文档流仍默认
+  关闭，用户可在两处用同一按钮切换。
+- Diagram colors 已补齐 Mermaid 12.4 官方 `neo`、`neo-dark`、`redux`、
+  `redux-dark`、`redux-color` 和 `redux-dark-color`，并保留自动明暗的
+  Official Mermaid default。类型定义中的 `null` 不是调色板，不作为独立选项。
+- Mermaid SVG 渲染器已拆为宿主无关的 `src/ui/mermaid/diagram-renderer.ts`；
+  Obsidian CSS 采样和主题适配仅存在于 `src/adapters/obsidian/mermaid-runtime.ts`，
+  根目录 runtime 只保留兼容导出。
+- 节点、边、一层分组选择和 Shift+单击多选。
+- 图方向、节点标签/形状、边标签/线型/端点、反向、删除、分组标题/方向和成员编辑。
+- 创建节点、连线、空分组；从多选节点创建分组；批量删除。
+- 四向锚点拖拽连线、目标高亮、预览线、空白/Escape/pointercancel 取消。
+- 双击节点或边标签的内联编辑，覆盖 IME、Enter、Escape 和 blur。
+- 只读源码抽屉与实体选择同步、源码行定位、复制工作源码。
+- 撤销/重做按钮与 `Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y` 快捷键。
+- 空白画布右键菜单；任意按钮操作后清除当前选择，选中态不会无限保留。
+- 保存成功刷新正式渲染并保持编辑态；保存失败保留 session、选择和草稿；关闭面板等同丢弃。
+- 冲突时仍支持重新加载当前源码或复制工作草稿。
+- Visual Mode 单实例、active leaf 切换、全局开关、插件卸载和资源销毁路径。
+- 50/150/300 节点和最多 500 边的生成式测试；大图关闭锚点，超限拒绝结构编辑。
+- 0.3 manifest、README、架构、i18n、harness、手动矩阵和中英文文案。
 
-## 当前实施进度
+## 0.3.0 支持范围
 
-- `0.2-01` 已完成：新增简单图、注释/空行、不支持结构、错误样例和 LF/CRLF/行尾空白源码变体。
-- `0.2-02` 已完成：建立 `src/core/i18n`、`src/core/settings`、`src/core/renderer`；Obsidian 语言读取隔离到适配层，设置归一化和 Mermaid 配置改为纯函数。
-- `0.2-03` 已完成：新增无 Obsidian 类型的 host 契约、可注入的浏览器 mock host 和 Obsidian host action 适配占位实现。
-- `0.2-04` 已完成：新增共享 Mermaid 渲染队列、UI SVG 解析和浏览器 harness；实际 Chrome 验证了简单图、暗色中文 Obsidian 调色板和无效源码错误状态。
-- `0.2-05` 已完成：新增无 Obsidian 依赖的 `DiagramViewer` 外壳、`fit-width`/`manual` 内存状态、容器尺寸管理和 `ResizeObserver` 销毁边界。
-- `0.2-06` 已完成：新增 `ViewportController`，支持左键、触控和 Space+拖动；早期中键拖动已按后续反馈移除，中键在画布内被吞掉但不启动平移。保留 5px 阈值、grabbing 光标、点击抑制、pointercancel/失焦/销毁保护。
-- `0.2-07` 已完成：统一 scale/translate 状态，缩放范围 `0.1` 至 `4`；支持滚轮鼠标锚点缩放、pinch、`+`/`-`/`0`/`1` 键盘操作、宽度适配和复位。
-- `0.2-08` 已完成：加入桌面/移动端工具栏、缩放徽标、状态 footer、双语 aria-label、焦点样式、Escape/外部点击收起和移动端折叠。
-- `0.2-09` 已完成：复制 Mermaid 源码；导出独立 SVG，移除交互节点、MermaidBox class/属性和视图 transform，并支持安全文件名及可读失败反馈。
-- `0.2-10` 已完成并修正：导出 PNG 1x-5x，固定使用当前 Obsidian 主题背景；以清洗后的 SVG 为唯一源，转换 `foreignObject` 标签以避免 canvas tainted，并释放 Blob URL/Image/canvas。
-- `0.2-11` 已完成：阅读视图和实时预览接入共享 `ObsidianDiagramSurface`；新增阅读视图适配器，实时预览使用 `editorInfoField` 在当前编辑器内定位源码；关闭开关时移除 host/守卫并恢复原生输出。真实 Obsidian 手动矩阵仍待执行。
-- `0.2-12` 已完成：新增 `src/types/editor.ts` 与 `src/core/visual-editor/source-model.ts`；建立 UTF-16 源码快照、EOL/末尾换行识别、区间校验、原子补丁应用、保护片段比较和 round-trip 测试。
-- `0.2-13` 已完成：新增 `src/core/visual-editor/flowchart/parser.ts` 与 `src/types/visual-operations.ts`；建立 flowchart/graph 白名单解析、节点/边/标签区间、注释与空行 trivia、保护片段，以及 `full`/`partial`/`preview`/`invalid` 稳定分类。
-- `0.2-14` 已完成：新增 `src/ui/mermaid/entity-map.ts`；使用 Mermaid 12.4 的 `g.node`、`path.flowchart-link[data-id]` 和 `g.edgeLabels` 建立节点/边绑定；重复边、自环和标签可校验，身份/数量/标签不一致时整体降级。真实浏览器 harness 已观察并固化节点/边 ID 结构。
-- `0.2-15` 已完成：新增 `src/types/visual-session.ts` 与 `src/core/visual-editor/session.ts`；建立工作副本、脏状态、选择、操作记录、连续输入合并、撤销/重做、保存 rebase 和销毁边界。
-- `0.2-16` 已完成：新增 `src/core/visual-editor/flowchart/operations.ts`；实现节点/边标签、边类型、新增/删除节点和边、唯一 ID、隐式节点声明插入和安全行插入/删除。所有操作只生成 `SourceEdit[]`，不直接写回。
-- `0.2-17` 已完成：新增 `src/types/visual-validation.ts`、`src/core/visual-editor/validation.ts`、renderer parse/validation 回调和浏览器安全 SVG 验证回调；候选源码依次经过原子补丁、白名单重解析、结构/保护片段检查、官方 Mermaid parse/render 和异步版本检查，任一失败都不调用写回。
-- `0.2-18` 已完成：新增 `src/types/visual-save.ts`、`src/core/visual-editor/block-location.ts`、`src/core/visual-editor/save.ts`、Obsidian block transaction 和 save service；通过路径/源码 revision 冲突检查、官方验证、单次 `Editor.transaction` 或 `vault.process` 写回和写后重读确认，保存失败保留草稿且不改动 fence 外内容。
-- `0.2-19` 部分完成：新增 `VisualModeModal`，阅读视图和实时预览通过共享 host action 打开同一个放大画布；Modal 复用平移、缩放、复制、导出和源码编辑，关闭时销毁 surface 并避免递归 Visual Mode。viewer 默认复现 Mermaid 12.4 `useMaxWidth` 布局：宽图等比缩到编辑区域宽度，窄图保持固有尺寸，画布高度随比例后的内容变化。每个 Viewer 新增本地交互开关，默认关闭：关闭时滚轮继续滚动 Markdown，左键不移动画布；开启后才启用普通滚轮锚点缩放和从节点/边/文字/空白区开始的左键拖拽，再次关闭会立即取消未完成手势。开关不持久化。工具栏空白区域、画布空闲、拖动和缩放均保持普通箭头光标；中键在交互开启时不进入平移，链接和表单控件保留原交互。`fit-width`、`1:1`、键盘和 pinch 继续保留。阅读视图和 Live Preview 共用紧凑的顶部停靠工具栏，画布从工具栏下方开始且不重叠；Live Preview 隐藏原生 `.embed-actions` 和额外顶部空间，源码入口统一为横条 `</>`。Viewer 的非按钮状态不再使用会触发黑色提示的 `title`/`aria-label`，pointer/wheel 使用 document 捕获阶段避免 CodeMirror 抢占。交互目标阻塞判断已限制在 Viewer 边界内，避免 Live Preview 外层的 CodeMirror contenteditable 误吞滚轮和拖动。画布保留键盘焦点能力，但 pointerdown 不再程序化 focus，鼠标点击不会主动产生紫色焦点框。选择、检查器、正式编辑会话和保存/取消 UI 尚未完成。
-- `0.2-19` 工具栏细化：Visual Mode、宽度适配和画布交互改用内联展开/左右箭头/十字箭头图标；`-`、缩放百分比、`+` 合并为右侧缩放控制组。Live Preview 的 `</>` 改为在源码起点原位展开并恢复点击前滚动位置，阅读视图源码定位也改为 block 起点最小滚动。
-- `0.2-19` Visual Mode 交互策略：放大的 Visual Mode 打开后默认启用画布平移与滚轮缩放，并隐藏交互开关；普通阅读视图和 Live Preview 仍保持默认关闭、可手动切换。
-- `npm run test:core`：设置、i18n、渲染配置、host、viewer fit/zoom、源码模型补丁、流程图白名单解析、SVG 实体映射、编辑会话/撤销重做、基础操作编译、候选验证/真实 Mermaid parse/过期请求、block 定位/revision、事务保存/冲突/取消/异步会话销毁、文件名、SVG 清洗和栅格化安全转换全部通过。
-- `src/core`、`src/ui` 和 `src/types` 依赖检查：Obsidian import 为 0。
-- `npm run test:mermaid`：44/44 有效块通过，4/4 故意无效块按预期被拒绝。
-- `npm run test:visual-editor`：7 个基线和手动清单文件、3 个源码变体通过。
-- 真实 Obsidian 手动回归清单已建立，但尚未在当前环境执行，实际结果需在 Obsidian 测试库中回填。
+- 目标图型：经典 `flowchart` / `graph`。
+- 可渲染并编辑经典 14 种 bracket 形状，以及 Mermaid 12.4 `shapesDefs` 暴露的
+  53 个官方 metadata shape short name；去重后图形库共 64 个形状按钮。
+- Mermaid 12.4 的 `(-Ellipse-)` 虽能 parse，但官方 renderer 返回
+  `No such shape: ellipse`；0.3 将其作为受保护只读语法，不暴露创建/切换入口。
+- 支持 normal/dotted/thick 线型和 Mermaid 允许的箭头、圆点、交叉、双向配对。
+- 四向连线锚点缩小了可视按钮和透明命中区；按下后必须拖动至少 `8px`。拖动
+  回到起点会创建 self-loop，静止误触不会创建边。
+- 支持一层 `subgraph` 与 node chain；`style`/`linkStyle` 可由 Inspector 创建和更新；
+  嵌套分组、`classDef/class`、`click/href`、directive、节点组和 icon/image 等复杂
+  metadata 仍安全降级或保护。
+- YAML frontmatter `config` 可被识别并交给官方 Mermaid 渲染；当前只提供
+  `config.flowchart.curve` 的可视化编辑，不提供 themeVariables 或其他 YAML 配置
+  编辑器。节点、边颜色和线宽可通过 Inspector 写回 `style`/`linkStyle`；
+  `classDef/class` 仍受保护。
+- 复制粘贴、嵌套分组、完整 `classDef` 样式编辑器和连线私有 ID 不在 0.3 范围。
 
-## 版本主题
+## 架构边界
 
-| 版本 | 主题 |
-| --- | --- |
-| `0.2.0` | 交互画布与放大查看：平移缩放、复制/导出、源码入口和放大 Modal |
-| `0.3.0` | 安全可视化编辑 MVP：选择、标签编辑、结构增删、撤销/重做、保存/取消和冲突恢复 |
-| `0.4.0` | 多图型可视化编辑：驱动与能力模型、状态图、时序图，其他图型安全降级 |
+- Markdown 中的标准 `mermaid` block 是唯一真源。
+- 不写回节点坐标、锚点方向、缩放、平移、选择或编辑会话。
+- `src/core`、`src/ui`、`src/types` 不导入 Obsidian。
+- `core/ui/types` 不使用 `any`、`@ts-ignore` 或 `@ts-nocheck`。
+- 所有写操作生成 `SourceEdit[]`，经 session、validation、revision 检查和单次事务写回。
+- 选择 overlay 不写入 Mermaid SVG，但与 SVG 同处 `.mermaid-box-rendered`
+  变换容器；导出继续使用清洗后的官方 SVG。
 
-## 已实现
+## 验证结果
 
-- 接管标准 `mermaid` 代码块
-- 插件打包的官方 Mermaid 渲染
-- 阅读视图接管
-- 实时预览接管
-- 全局渲染器开关
-- 源码编辑入口
-- 跟随 Obsidian 的主题和 Mermaid 官方主题
-- 中英文与跟随软件语言
-- 共享交互 viewer：平移、缩放、pinch、适配、复位、键盘操作
-- 复制源码、SVG 导出和当前主题 PNG 1x-5x 导出
-- 桌面/移动端工具栏、状态反馈和基础无障碍
+```text
+npm run build                 PASS
+npm run test:core             PASS
+npm run test:mermaid          58/58 valid, 4/4 expected-invalid PASS
+npm run test:visual-editor    15 fixtures, 3 variants, 3 generated sizes PASS
+npm run test:release          PASS
+git diff --check              PASS（仅既有 CRLF 警告）
+```
 
-## 已知限制
+- 浏览器 harness 实测全部 53 个官方 Mermaid 12.4 metadata shape，诊断结果为
+  `mapped (53 nodes, 0 edges)`；同时实测 `style` 和 `linkStyle` 的颜色/线宽写入
+  官方 SVG。
+- 浏览器 harness 实测固定画布放大 3 次后页面与画布滚动位置均保持为 0；
+  边链为 `mapped (11 nodes, 10 edges)`，分组边链为 `mapped (7 nodes, 6 edges)`。
+- 浏览器 harness 实测确认 ellipse 语法存在官方 renderer 缺陷并已降级。
+- 真实 Chromium + 官方 Mermaid SVG 回归确认节点选择框在滚轮缩放和左键平移前后
+  与节点保持 `0px` 相对位置/尺寸差；取消编辑后恢复原标签，SVG 尺寸 `552 × 64`。
+- 真实 Chromium 物理鼠标事件回归确认节点单击从 `selected: false / Diagram`
+  变为 `selected: true / Node: A`；拖拽阈值前 `setPointerCapture` 调用数为 0，
+  超过阈值后才调用 1 次。
+- 使用与 Obsidian Modal 相同的 flex/grid 高度链复现并验证：修复前退出编辑后
+  viewport 高度为 `0px`、状态栏顶部等于 viewport 底部；固定网格行位后，完整
+  Chromium 回归中的缩放、平移和选择框同步全部通过。
+- 300 节点/500 边自动记录：约 3.3ms 解析、7.8ms 单节点编辑（当前机器单次记录）。
+- DOM 测试覆盖持续编辑、选择、多选、内联标签、保存后保持编辑态、关闭不弹旧对话框、
+  Undo/Redo 按钮与快捷键、Delete 删除、按钮清空选择、左侧图形库、三处 resize
+  handle、空白画布右键菜单、选择 overlay 与 SVG 共用父级变换容器，以及工作区销毁闭环。
+- 独立无头 Chrome 在默认宽度、760px 和 320px 下已验证 Source 开关、空白右键菜单、
+  按钮清空选择、保存后保持编辑态，以及 wheel zoom / pan 前后的选择框相对位置和
+  尺寸差保持在亚像素误差内。
+- 最新构建已同步到 `E:\Work\Test\.obsidian\plugins\mermaid-box`，源/目标 SHA-256 一致：
+  `main.js 15143F57...33D4D`、`styles.css 34D70FA2...40E5`、
+  `manifest.json 59B2C07A...5A38`。
+- DOM 回归新增延迟 SVG 实体刷新、分组成员拖拽、self-loop、全局边 ID、
+  `linkStyle default`、节点/分组 ID 改名和 Viewer 视图保持场景。
+- 0.3.0 收尾回归新增放大视图网点默认开启、普通 Viewer 默认关闭、全部 11 个
+  强制官方 Mermaid 主题的实际 SVG 渲染、主题设置归一化，以及 `core/ui/types`
+  的 Obsidian import 边界检查。
+- Release 策略采用产品版本 `x.y`、Obsidian 技术版本 `x.y.0`；普通小修复留在
+  `main`，不单独发布 patch，紧急兼容/安全修复除外。
+- 新增 release metadata 校验、CI workflow 和 tag 触发的 GitHub Release
+  workflow；Release 自动生成 `main.js`、`manifest.json`、`styles.css` 草稿资产。
+- `RELEASING.md` 已记录 GitHub Release、artifact attestation 和 Obsidian
+  Community Directory 首次提交步骤。
+- 新增 48 种 connector 组合、独立起止 marker、curve 配置插入/替换/移除、
+  源码抽屉 camera 保持、成员拖拽 ghost、错误文本复制、跨分组边映射和
+  group/edge/node 命中层级回归。
 
-- 交互 viewer 已接入阅读视图和实时预览适配层；Visual Mode Modal 双入口已接线。真实 Obsidian 中的双视图行为、Modal 布局/焦点、源码定位和下载权限仍需手动回归。
-- 阅读视图与 Live Preview 已共用不遮挡画布的顶部停靠工具栏；Live Preview 隐藏原生编辑按钮并统一使用横条 `</>`，但不同主题、窄窗格与触控设备的实际观感仍需真机验证。
-- Mermaid 官方 `useMaxWidth` 默认布局、交互开关默认关闭、关闭时页面滚动、开启后普通滚轮缩放与左键平移、无手势光标变化、宽度适配和 PNG 1x-5x 滑杆已在 browser harness 与 core 计算中验证，但真实 Obsidian 的页面高度、父级滚动容器、主题边框和触控体验仍需手动回归。
-- `main.ts`、`src/adapters/obsidian/live-preview.ts` 和 `mermaid-runtime.ts` 仍承担较多宿主/展示职责，后续按计划继续拆分。
-- PNG 栅格化会把 Mermaid 的 HTML 标签转换为普通 SVG 文本；富文本标签、图标和复杂换行的像素级一致性仍需在真实图表和 Obsidian 中回归。
-- SVG 实体映射已覆盖简单节点、重复边、自环和标签，但尚未实现选择 overlay 在缩放/平移后的像素级对齐；这属于 0.2-20。
-- 候选验证和事务写回已接入 core/适配层；真实 Obsidian 页面中的官方 Mermaid 渲染、跨窗格定位和手动下载/保存回归仍需在测试库中执行。
-- PNG 栅格化需要在更多图表类型、宽图、高图、超小图和真实 Obsidian 环境中继续验证。
-- 浏览器 HTML harness 不能替代 Obsidian 的 CodeMirror、Editor.transaction、主题、下载权限和生命周期验证。
-- Gate A 前不启动 Visual Mode 结构编辑 UI；Gate B 前不开放任何源码写回能力。
+## 未验证项
+
+- 真实 Obsidian 的 `test-vault/visual-editor-0.3-manual.md` 全矩阵尚未执行；
+  最新构建已同步到 `E:\Work\Test\.obsidian\plugins\mermaid-box`，需完整重启后回填。
+- 需要用户控制的测试库回填 Reading view、Live Preview、保存事务、Modal 焦点、
+  多窗格冲突、IME、触控、320px 窄窗格、主题/语言刷新和插件卸载结果。
+- 浏览器 harness 不能替代 Obsidian `Editor.transaction`、`vault.process`、
+  Modal 生命周期和宿主滚动容器。
 
 ## 下一步
 
-1. 完成 `0.2.0` 发布收尾：版本号、构建、自动测试、README、GitHub Release 资产和不可变标签。
-2. 在 `E:\Work\Test` 中使用最终 `0.2.0` 构建做一次用户验收，重点检查阅读视图、Live Preview、放大视图、源码定位、导出和全局开关。
-3. 将原 `0.2-20` 至 `0.2-25` 的选择、检查器、编辑、保存/取消、冲突、硬化与发布工作纳入 `0.3.0` 计划。
-4. 每个代码步骤继续执行 `npm run build`、`npm run test:core`、`npm run test:mermaid`、`npm run test:visual-editor` 和 `git diff --check`。
+1. 完全重启 Obsidian，回填 `test-vault/visual-editor-0.3-manual.md`。
+2. 修复真实宿主中发现的 P0/P1 问题并重新运行完整门槛。
+3. 合并到 `main`，推送并创建不可变 `0.3.0` tag；Release 标题使用 `Mermaid Box 0.3`。
+4. 检查 draft Release 的 attestation 和三个附件，发布 Release。
+5. 登录 `community.obsidian.md`，关联 GitHub 账号并提交插件。
+6. 不移动 `0.1.0` 和 `0.2.0` 标签。

@@ -1,0 +1,20 @@
+{
+  "description": "Generated flowchart sizes for the 0.3 parser, entity-map, selection, and large-diagram degradation tests.",
+  "sizes": [
+    {
+      "name": "medium",
+      "nodes": 50,
+      "edges": 75
+    },
+    {
+      "name": "large",
+      "nodes": 150,
+      "edges": 250
+    },
+    {
+      "name": "maximum",
+      "nodes": 300,
+      "edges": 500
+    }
+  ]
+}

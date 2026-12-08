@@ -52,11 +52,12 @@ git diff --check
 
 ## 5. 发布门槛
 
-1. 版本号遵循语义化版本。
+1. 产品里程碑使用 `x.y`；Obsidian manifest、Git tag 和 Release tag 使用 `x.y.0` 并完全一致。
 2. 执行 `npm version` 现有流程。
-3. 确认 `package.json`、`manifest.json`、`versions.json` 一致。
+3. 确认 `package.json`、`manifest.json`、`versions.json` 一致，并运行 `npm run test:release`。
 4. 运行完整构建和测试。
 5. 生成或更新 `main.js`。
 6. 创建不可变 Git 标签。
 7. GitHub Release 附带 `main.js`、`manifest.json`、`styles.css`。
-8. 不对已发布标签重新打标签或强制移动。
+8. 普通小修复不单独发布 patch；紧急 patch 必须使用新的 `x.y.z` 标签。
+9. 不对已发布标签重新打标签或强制移动。

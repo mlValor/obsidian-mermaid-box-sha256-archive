@@ -11,7 +11,7 @@ import {
 } from "obsidian";
 import { getStrings, type LanguageSetting } from "./i18n";
 import { createLivePreviewExtension } from "./src/adapters/obsidian/live-preview";
-import { MERMAID_VERSION } from "./mermaid-runtime";
+import { MERMAID_VERSION } from "./src/adapters/obsidian/mermaid-runtime";
 import { ObsidianHostActions } from "./src/adapters/obsidian/host-actions";
 import { ObsidianVisualEditorSaveService } from "./src/adapters/obsidian/visual-editor-save";
 import { VisualModeModal } from "./src/adapters/obsidian/visual-mode-modal";
@@ -111,6 +111,15 @@ export default class MermaidBoxPlugin extends Plugin {
         }
       })
     );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        const modal = this.visualModeModal;
+        const activeFile = this.app.workspace.getActiveFile();
+        if (modal && activeFile?.path !== modal.filePath) {
+          modal.close();
+        }
+      })
+    );
 
     if (this.settings.showStartupNotice) {
       this.showStatusNotice();
@@ -118,7 +127,7 @@ export default class MermaidBoxPlugin extends Plugin {
   }
 
   onunload(): void {
-    this.closeVisualMode();
+    this.closeVisualMode(true);
     for (const block of Array.from(this.readingBlocks)) {
       block.destroy();
     }
@@ -177,7 +186,7 @@ export default class MermaidBoxPlugin extends Plugin {
 
   applyRendererMode(): void {
     if (!this.settings.useOfficialRenderer) {
-      this.closeVisualMode();
+      this.closeVisualMode(true);
       for (const block of Array.from(this.readingBlocks)) {
         block.destroy();
       }
@@ -312,13 +321,19 @@ export default class MermaidBoxPlugin extends Plugin {
         "The bundled Mermaid renderer is disabled."
       );
     }
+    if (this.visualModeModal) {
+      return hostFailure(
+        "not_available",
+        "Close the current Visual Mode window before opening another diagram."
+      );
+    }
 
-    this.closeVisualMode();
     const modal = new VisualModeModal(this.app, {
       request,
       host: this.getHostActions(),
       getLanguage: () => this.getMermaidLanguage(),
       getColorTheme: () => this.getDiagramColorTheme(),
+      getVisualEditorEnabled: () => this.settings.visualEditorEnabled,
       onClosed: (closedModal) => {
         if (this.visualModeModal === closedModal) {
           this.visualModeModal = null;
@@ -326,14 +341,30 @@ export default class MermaidBoxPlugin extends Plugin {
       }
     });
     this.visualModeModal = modal;
-    modal.open();
-    return { ok: true };
+    try {
+      modal.open();
+      return { ok: true };
+    } catch (error) {
+      modal.forceClose();
+      this.visualModeModal = null;
+      return hostFailure(
+        "unknown",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   }
 
-  private closeVisualMode(): void {
+  private closeVisualMode(force = false): void {
     const modal = this.visualModeModal;
-    this.visualModeModal = null;
-    modal?.close();
+    if (force) {
+      modal?.forceClose();
+    } else {
+      modal?.close();
+    }
+  }
+
+  closeActiveVisualMode(): void {
+    this.closeVisualMode();
   }
 
   private findMarkdownLeaf(filePath: string): WorkspaceLeaf | null {
@@ -416,6 +447,23 @@ class MermaidBoxSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName(text.visualEditorEnabledName)
+      .setDesc(text.visualEditorEnabledDesc)
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.visualEditorEnabled)
+          .onChange(async (value) => {
+            this.plugin.settings.visualEditorEnabled = value;
+            await this.plugin.saveSettings();
+            this.plugin.refreshAllDiagrams();
+            this.plugin.refreshLocalizedUi();
+            if (!value) {
+              this.plugin.closeActiveVisualMode();
+            }
+          })
+      );
+
+    new Setting(containerEl)
       .setName(text.colorThemeName)
       .setDesc(text.colorThemeDesc)
       .addDropdown((dropdown) =>
@@ -427,6 +475,12 @@ class MermaidBoxSettingTab extends PluginSettingTab {
           .addOption("forest", text.colorThemeForest)
           .addOption("neutral", text.colorThemeNeutral)
           .addOption("base", text.colorThemeBase)
+          .addOption("neo", text.colorThemeNeo)
+          .addOption("neo-dark", text.colorThemeNeoDark)
+          .addOption("redux", text.colorThemeRedux)
+          .addOption("redux-dark", text.colorThemeReduxDark)
+          .addOption("redux-color", text.colorThemeReduxColor)
+          .addOption("redux-dark-color", text.colorThemeReduxDarkColor)
           .setValue(this.plugin.settings.colorTheme)
           .onChange(async (value) => {
             this.plugin.settings.colorTheme = value as DiagramColorTheme;

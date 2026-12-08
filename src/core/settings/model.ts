@@ -3,6 +3,7 @@ import type { DiagramColorTheme } from "../renderer";
 
 export interface MermaidBoxSettings {
   useOfficialRenderer: boolean;
+  visualEditorEnabled: boolean;
   colorTheme: DiagramColorTheme;
   language: LanguageSetting;
   showStartupNotice: boolean;
@@ -10,6 +11,7 @@ export interface MermaidBoxSettings {
 
 export const DEFAULT_SETTINGS: Readonly<MermaidBoxSettings> = {
   useOfficialRenderer: true,
+  visualEditorEnabled: true,
   colorTheme: "official",
   language: "auto",
   showStartupNotice: false

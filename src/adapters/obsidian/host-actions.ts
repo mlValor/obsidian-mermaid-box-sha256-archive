@@ -39,6 +39,25 @@ export class ObsidianHostActions implements HostActions {
     }
   }
 
+  async copyImage(image: Blob): Promise<HostResult> {
+    if (
+      !navigator.clipboard?.write ||
+      typeof ClipboardItem === "undefined"
+    ) {
+      return failure("not_available");
+    }
+
+    try {
+      const type = image.type || "image/png";
+      await navigator.clipboard.write([
+        new ClipboardItem({ [type]: image })
+      ]);
+      return { ok: true };
+    } catch (error) {
+      return failure("permission_denied", error);
+    }
+  }
+
   async downloadFile(file: HostDownload): Promise<HostResult> {
     if (this.disposed) {
       return failure("not_available");

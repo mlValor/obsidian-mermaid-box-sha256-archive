@@ -2,7 +2,7 @@ import type { LanguageSetting, PluginStrings } from "../../core/i18n";
 import {
   getStrings
 } from "./i18n";
-import { OfficialMermaidRenderer } from "../../../mermaid-runtime";
+import { OfficialMermaidRenderer } from "./mermaid-runtime";
 import type { DiagramColorTheme } from "../../core/renderer";
 import {
   DiagramViewer,
@@ -20,6 +20,12 @@ import type {
   HostResult,
   MermaidBlockLocation
 } from "../../types/host";
+import { createMermaidBlockRevision } from "../../core/visual-editor/block-location";
+import type { VisualEditorSaveResult } from "../../types/visual-save";
+import {
+  canOpenVisualEditor,
+  VisualEditorWorkspace
+} from "../../ui/visual-editor/workspace";
 
 export interface ObsidianDiagramSurfaceOptions {
   readonly source: string;
@@ -41,6 +47,10 @@ export interface ObsidianDiagramSurfaceOptions {
   readonly allowVisualMode?: boolean;
   readonly interactionEnabledByDefault?: boolean;
   readonly showInteractionToggle?: boolean;
+  readonly gridEnabledByDefault?: boolean;
+  readonly viewerLayoutMode?: "natural" | "fill";
+  readonly editorEnabled?: boolean;
+  readonly autoEnterEdit?: boolean;
 }
 
 /**
@@ -51,24 +61,76 @@ export class ObsidianDiagramSurface {
   private readonly viewer: DiagramViewer;
   private readonly renderer: OfficialMermaidRenderer;
   private readonly options: ObsidianDiagramSurfaceOptions;
+  private editorWorkspace: VisualEditorWorkspace | null = null;
+  private currentSource: string;
   private destroyed = false;
 
   constructor(hostElement: HTMLElement, options: ObsidianDiagramSurfaceOptions) {
     this.options = options;
+    this.currentSource = options.source;
     this.viewer = new DiagramViewer(hostElement, {
       labels: createViewerLabels(getStrings(options.getLanguage())),
       actions: this.createActions(),
       interaction: {
         enabledByDefault: options.interactionEnabledByDefault,
-        showToggle: options.showInteractionToggle
-      }
+        showToggle: options.showInteractionToggle,
+        gridEnabledByDefault: options.gridEnabledByDefault
+      },
+      layoutMode: options.viewerLayoutMode
     });
     this.renderer = new OfficialMermaidRenderer(
       this.viewer.rendered,
-      options.source,
+      this.currentSource,
       options.getLanguage,
       options.getColorTheme
     );
+    if (
+      options.editorEnabled &&
+      canOpenVisualEditor(this.currentSource)
+    ) {
+      this.editorWorkspace = new VisualEditorWorkspace({
+        hostElement,
+        viewer: this.viewer,
+        source: this.currentSource,
+        block: options.getBlockLocation() ?? {
+          filePath: "",
+          blockFrom: 0,
+          blockTo: this.currentSource.length,
+          sourceFrom: 0,
+          sourceTo: this.currentSource.length
+        },
+        labels: getStrings(options.getLanguage()),
+        autoEnterEdit: options.autoEnterEdit,
+        renderSource: (source) => this.renderEditorSource(source),
+        saveSource: ({
+          block,
+          originalSource,
+          candidateSource,
+          isSessionDestroyed
+        }) =>
+          this.saveEditorSource(
+            block,
+            originalSource,
+            candidateSource,
+            isSessionDestroyed
+          ),
+        copyText: async (text) => {
+          const result = await this.options.host.copyText(text);
+          return result.ok;
+        },
+        onCopyImage: () => void this.copyDiagramImage(),
+        onExportSvg: () => void this.exportSvg(),
+        onExportPng: () => void this.exportPng({ scale: 2 }),
+        onExportMmd: () => void this.exportMmd(),
+        onResetView: () => this.viewer.resetView(),
+        onSourceChanged: (source) => {
+          this.currentSource = source;
+        },
+        onSaved: () => {
+          this.viewer.clearStatus();
+        }
+      });
+    }
   }
 
   async refresh(): Promise<void> {
@@ -76,10 +138,20 @@ export class ObsidianDiagramSurface {
       return;
     }
 
+    const previousView = this.viewer.layoutState;
     this.viewer.setLabels(createViewerLabels(getStrings(this.options.getLanguage())));
+    this.editorWorkspace?.refreshLabels(getStrings(this.options.getLanguage()));
+    if (previousView.contentWidth > 0 && previousView.contentHeight > 0) {
+      this.viewer.preserveViewForNextLayout(previousView);
+    }
     await this.renderer.refresh();
     if (!this.destroyed) {
-      this.viewer.refreshLayout();
+      if (previousView.contentWidth > 0 && previousView.contentHeight > 0) {
+        this.viewer.refreshLayoutPreservingView(previousView);
+      } else {
+        this.viewer.refreshLayout();
+      }
+      this.editorWorkspace?.refreshRenderedEntities();
     }
   }
 
@@ -89,8 +161,17 @@ export class ObsidianDiagramSurface {
     }
 
     this.destroyed = true;
+    this.editorWorkspace?.destroy();
+    this.editorWorkspace = null;
     this.renderer.destroy();
     this.viewer.destroy();
+  }
+
+  requestHostClose(onAllowClose: () => void): boolean {
+    return (
+      this.editorWorkspace?.requestHostClose(onAllowClose) ??
+      false
+    );
   }
 
   private createActions(): DiagramViewerActions {
@@ -100,6 +181,7 @@ export class ObsidianDiagramSurface {
           ? undefined
           : () => this.openVisualMode(),
       onCopySource: () => this.copySource(),
+      onExportMmd: () => void this.exportMmd(),
       onExportSvg: () => void this.exportSvg(),
       onExportPng: (request) => void this.exportPng(request),
       onOpenSource: () => this.openSourceEditor()
@@ -109,7 +191,7 @@ export class ObsidianDiagramSurface {
   private copySource(): void {
     const text = getStrings(this.options.getLanguage());
     void this.completeHostAction(
-      this.options.host.copyText(this.options.source),
+      this.options.host.copyText(this.currentSource),
       text.viewerCopySuccess,
       text.viewerCopyFailed
     );
@@ -131,7 +213,7 @@ export class ObsidianDiagramSurface {
     void this.completeHostAction(
       this.options.host.openSourceEditor({
         block,
-        source: this.options.source
+        source: this.currentSource
       }),
       "",
       text.viewerOpenSourceFailed
@@ -149,10 +231,46 @@ export class ObsidianDiagramSurface {
     void this.completeHostAction(
       this.options.host.openVisualMode({
         block,
-        source: this.options.source
+        source: this.currentSource
       }),
       "",
       text.viewerVisualModeUnavailable
+    );
+  }
+
+  private async copyDiagramImage(): Promise<void> {
+    const text = getStrings(this.options.getLanguage());
+    const svg = this.readSvg();
+    if (!svg) {
+      this.viewer.showStatus(text.viewerCopyImageFailed, "error");
+      return;
+    }
+
+    try {
+      const rasterized = await rasterizeSvgToPng(svg, {
+        scale: 2,
+        background: readThemeBackground()
+      });
+      await this.completeHostAction(
+        this.options.host.copyImage(rasterized.blob),
+        text.viewerCopyImageSuccess,
+        text.viewerCopyImageFailed
+      );
+    } catch (error) {
+      this.showUnexpectedFailure(text.viewerCopyImageFailed, error);
+    }
+  }
+
+  private async exportMmd(): Promise<void> {
+    const text = getStrings(this.options.getLanguage());
+    await this.completeHostAction(
+      this.options.host.downloadFile({
+        fileName: createExportFileName(this.options.exportBaseName, "mmd"),
+        mimeType: "text/plain",
+        data: this.currentSource
+      }),
+      text.viewerExportMmdSuccess,
+      text.viewerExportMmdFailed
     );
   }
 
@@ -258,6 +376,44 @@ export class ObsidianDiagramSurface {
       "error"
     );
   }
+
+  private async renderEditorSource(source: string): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    const previousView = this.viewer.layoutState;
+    this.currentSource = source;
+    this.renderer.setSource(source);
+    if (previousView.contentWidth > 0 && previousView.contentHeight > 0) {
+      this.viewer.preserveViewForNextLayout(previousView);
+    }
+    await this.renderer.refresh();
+    if (!this.destroyed) {
+      if (previousView.contentWidth > 0 && previousView.contentHeight > 0) {
+        this.viewer.refreshLayoutPreservingView(previousView);
+      } else {
+        this.viewer.refreshLayout();
+      }
+      this.editorWorkspace?.refreshRenderedEntities();
+    }
+  }
+
+  private saveEditorSource(
+    block: MermaidBlockLocation,
+    originalSource: string,
+    candidateSource: string,
+    isSessionDestroyed: () => boolean
+  ): Promise<VisualEditorSaveResult> {
+    const expectedRevision = createMermaidBlockRevision(block, originalSource);
+    return this.options.host.saveMermaidBlock({
+      block,
+      originalSource,
+      candidateSource,
+      expectedRevision,
+      isSessionDestroyed: () => this.destroyed || isSessionDestroyed()
+    });
+  }
+
 }
 
 export function createViewerLabels(strings: PluginStrings): DiagramViewerLabels {
@@ -269,12 +425,15 @@ export function createViewerLabels(strings: PluginStrings): DiagramViewerLabels 
     visualMode: strings.viewerVisualModeLabel,
     interactionEnable: strings.viewerInteractionEnableLabel,
     interactionDisable: strings.viewerInteractionDisableLabel,
+    gridEnable: strings.viewerGridEnableLabel,
+    gridDisable: strings.viewerGridDisableLabel,
     zoomIn: strings.viewerZoomInLabel,
     zoomOut: strings.viewerZoomOutLabel,
     fitWidth: strings.viewerFitWidthLabel,
     actualSize: strings.viewerActualSizeLabel,
     copySource: strings.viewerCopySourceLabel,
     exportMenu: strings.viewerExportMenuLabel,
+    exportMmd: strings.viewerExportMmdLabel,
     exportSvg: strings.viewerExportSvgLabel,
     exportPng: strings.viewerExportPngLabel,
     exportPngScale: strings.viewerExportPngScaleLabel,
