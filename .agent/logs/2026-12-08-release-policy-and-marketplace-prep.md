@@ -9,6 +9,8 @@
   - `ci.yml`：main push 和 PR 执行完整自动门槛。
   - `release.yml`：版本 tag 触发构建、测试、attestation 和草稿 Release。
 - GitHub Release 标题使用两段式产品版本，tag 保持 Obsidian 要求的 `x.y.0`。
+- CI 与 Release checkout 使用完整历史抓取，避免新合并提交在新仓库首次推送时
+  因远端 ref 传播延迟导致按 SHA 抓取失败。
 
 ## 平台结论
 
