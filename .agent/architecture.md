@@ -7,18 +7,40 @@
 ```text
 src/ui/visual-editor/workspace.ts
   DOM 编辑控制器、标题工具条、Inspector、选择 overlay、锚点连线、
-  内联标签、源码抽屉、保存/冲突交互和大图降级
+  左侧图形库、内联标签、源码抽屉、保存/冲突交互和大图降级
 
 src/core/visual-editor/flowchart/parser.ts
-  14 种 Mermaid 12.4 可渲染经典形状、线型/端点、边标签、
-  一层 subgraph、class 保护和不支持语法降级
+  经典 14 种 bracket 形状、Mermaid 12.4 官方 53 种 metadata shape、
+  线型/端点、边标签、一层 subgraph、style/linkStyle 和不支持语法降级
+src/core/visual-editor/flowchart/config.ts
+  受限解析 YAML frontmatter 中的 flowchart.curve、config.layout 并生成最小源码编辑
 
 src/core/visual-editor/flowchart/operations.ts
   节点、边、图方向、分组、多选批量删除和从选择创建分组到 SourceEdit[]
 
 src/adapters/obsidian/visual-mode-modal.ts
-  dirty close 拦截、单 Modal 生命周期和工作区销毁
+  单 Modal 生命周期、关闭即丢弃工作草稿和工作区销毁
 ```
+
+0.3.0 收尾进一步固定了跨宿主边界：
+
+```text
+src/ui/mermaid/diagram-renderer.ts
+  宿主无关的官方 Mermaid SVG 渲染、错误卡片和版本竞态处理
+
+src/adapters/obsidian/mermaid-runtime.ts
+  Obsidian CSS 变量采样、host 语言和配色到 MermaidConfig 的适配
+
+mermaid-runtime.ts
+  面向历史导入路径的薄兼容 barrel
+```
+
+放大 Modal 通过 `gridEnabledByDefault: true` 默认显示网点；普通文档流 Viewer
+仍默认关闭。网点仍是瞬时查看状态，不持久化。设置和 `MermaidConfig` 共用
+`MERMAID_OFFICIAL_THEMES`：`default`、`dark`、`forest`、`neutral`、`base`、
+`neo`、`neo-dark`、`redux`、`redux-dark`、`redux-color`、
+`redux-dark-color`。`null` 不是调色板，继续由 `official` 的“无显式主题”
+语义覆盖。
 
 运行数据流保持为：
 
@@ -33,7 +55,8 @@ Markdown block
   -> 重新读取并刷新正式 block
 ```
 
-编辑 overlay 位于 SVG 外部。节点/边/分组命中元素不写入 Mermaid SVG，
+编辑 overlay 位于 Mermaid SVG DOM 外部，但与 SVG 同处 `.mermaid-box-rendered`
+世界变换容器。节点/边/分组命中元素不写入 Mermaid SVG，
 并允许 Viewer 在空白、节点和边区域执行既有平移；锚点、按钮、表单和源码行
 通过 `data-mermaid-box-block-gesture` 与画布手势互斥。选择框和预览线在 rAF
 中根据真实 SVG client bounds 重新计算。
@@ -43,7 +66,8 @@ Markdown block
 
 Mermaid 12.4 的 `(-Ellipse-)` 语法能通过 parser，但官方图形 handler 缺失，
 真实 renderer 会返回 `No such shape: ellipse`。因此 0.3 将其视为受保护只读语法，
-不作为可创建或可切换形状；其余 14 种经典形状经浏览器 harness 实际渲染验证。
+不作为可创建或可切换形状；经典 14 种形状和 `shapesDefs` 暴露的 53 个官方
+metadata short name 已分别通过浏览器 harness 实际渲染验证。
 
 ## `0.2.0` 发布范围修订（2026-12-05）
 
@@ -74,8 +98,10 @@ src/adapters/browser/  浏览器 mock host
 dev/                   开发期 harness，仅使用共享 core/ui 和 mock host
 ```
 
-根目录 `i18n.ts` 仅作为兼容导出；`mermaid-runtime.ts` 继续负责 Obsidian CSS
-采样、渲染器生命周期和错误展示，但 Mermaid 队列与 SVG 解析已复用共享模块。
+根目录 `i18n.ts` 与 `mermaid-runtime.ts` 仅作为兼容导出。Obsidian CSS 采样、
+主题配置和语言适配位于 `src/adapters/obsidian/mermaid-runtime.ts`，渲染生命周期
+与错误展示位于宿主无关的 `src/ui/mermaid/diagram-renderer.ts`，Mermaid 队列与
+SVG 解析继续复用共享 core/ui 模块。
 `DiagramViewer` 管理 `.mermaid-box-viewer`、toolbar、viewport、rendered 和 footer
 外壳，以及复制、SVG/PNG 导出和状态反馈；官方 Mermaid 仍渲染到
 `.mermaid-box-rendered`，源码与错误卡片保持可见。viewer 用 `ResizeObserver` 更新
@@ -90,16 +116,45 @@ dev/                   开发期 harness，仅使用共享 core/ui 和 mock host
 启用画布手势，关闭时立即取消未完成 pointer 状态。开关不持久化，也不写回源码。
 放大的 Visual Mode 使用 Viewer 的独立交互配置，初始化即开启手势并隐藏该开关；
 普通阅读视图和 Live Preview 继续保留默认关闭、可手动切换的策略。
+Modal 使用 Viewer 的 `fill` 布局：标题、工具条和状态栏固定，画布占用剩余高度，
+初始按可用宽高适配且不放大超过 100%。外层 Modal 不滚动，缩放和平移只在画布内部
+改变 transform，Inspector 与源码抽屉各自建立局部滚动。普通文档流仍使用自然高度。
 鼠标左键可从任意非交互 SVG 元素开始拖拽，链接和表单控件保留原行为。工具栏空白
 区域、画布空闲、左键拖动和滚轮缩放时都保持普通箭头光标，不再切换抓取或其他手势
 光标；pointer/wheel 在 document 捕获阶段先判断事件是否属于当前 Viewport，避免
-CodeMirror 抢占有效画布手势，中键在交互开启时被吞掉但不进入平移。画布保留
+CodeMirror 抢占有效画布手势，鼠标左键和滚轮键都可进入平移并阻止中键自动滚动。画布保留
 `tabindex` 和键盘缩放能力，但已移除 pointerdown 时的程序化 focus，鼠标点击不再
 主动制造紫色焦点轮廓；只有键盘产生的 `focus-visible` 继续显示轮廓。拖动阈值、
 指针捕获、重入保护和销毁边界不变。链接、按钮、表单和 contenteditable
 的阻塞判断只在当前 Viewport 边界内生效；`closest()` 不能因为匹配到 CodeMirror
-外部的 contenteditable 祖先而吞掉整个图表手势。
+外部的 contenteditable 祖先而吞掉整个图表手势。鼠标和笔在 pointerdown 时只记录
+起点，不立即设置 pointer capture；只有移动越过拖拽阈值后才捕获 pointer，确保节点、
+边和分组仍能收到原生 click，同时拖动开始后的误触 click 继续被抑制。
+Viewer 工具栏还提供不持久化的网点背景开关；Visual Editor 工具条复用同一状态。
+网点只改变 viewport CSS 背景，不进入 Markdown、Mermaid 配置或 camera state。
 结构编辑和源码写回不在该层发生。
+Visual Editor 工作区使用显式网格行位：工具条 `grid-row: 1`、画布主体 `2`、
+下方面板调整柄 `3`、源码抽屉 `4`、状态栏 `5`。不能依赖 CSS Grid 自动放置，
+因为查看态隐藏工具条后，自动放置会把画布主体推到 `auto` 行并把 viewport 高度压成 0。
+Visual Editor 的工具栏负责撤销/重做、保存和源码开关；左侧图形库按 Mermaid
+可表达的节点形状创建源码片段，右侧 Inspector 随节点、连线、分组或空选择切换，
+并提供节点/连线/分组的颜色和线宽样式。左侧、右侧和下方抽屉均支持 pointer resize，
+线型与箭头使用紧凑的符号下拉。可编辑 flowchart 自动进入编辑态，Source 只切换
+下方源码抽屉。左侧图形库图标使用内联 SVG，避免 `clip-path` 裁掉边框。节点悬浮/
+选中时显示分组成员拖拽柄；拖动到分组、空白或其他分组分别完成添加、移除和移动。
+分组矩形使用完整、透明的 group 命中层，节点和连线通过更高的显式 z-index 优先命中；
+因此空白分组区域和 Mermaid 原生标题都可选中分组，同时不会遮挡跨组连线。跨组边
+扩大最小命中宽度并围绕真实路径居中。Mermaid 12.4 默认布局是 ELK，ELK 忽略
+`flowchart.curve`；图级 Inspector 可写入图表级 `config.layout: dagre` 后启用 curve，
+这样布局选择仍由 Markdown 源码表达。Mermaid 只保留同类型双端 marker，因此
+Inspector 在设置非空起点时同步终点。
+结构编辑后 Viewer 以 `refreshLayoutPreservingView()` 保留当前 scale、fitMode 和
+translation，Mermaid 异步渲染完成后由宿主显式调用 `refreshRenderedEntities()`，
+避免首次打开必须点击 Source 才建立命中层。
+按钮操作完成后清空选择；空白画布右键菜单提供源码/图片复制、PNG/SVG/MMD 下载、
+创建操作和重置视图，不引入节点坐标或第二套图表模型。PNG 图片复制使用宿主
+`copyImage(Blob)`，MMD 直接保存当前 Mermaid 源码。交互手感参考 Merlay 与 draw.io，
+但实现、DOM 结构和样式均为本项目自有。
 `src/ui/export/svg-export.ts` 从克隆 SVG 移除 MermaidBox 交互节点和属性，并补全独立
 SVG 所需的命名空间、尺寸和可选背景；PNG 导出继续使用该清洗结果，但在栅格化路径中
 把 Mermaid 的 `foreignObject` 标签转换为 SVG `text`，避免浏览器将 canvas 标记为
@@ -122,13 +177,13 @@ CodeMirror 文档中选区，不依赖活动 leaf。阅读视图和 Live Preview
 `src/core/visual-editor/source-model.ts` 只处理 UTF-16 字符偏移和纯数据补丁：
 快照固定原文、EOL、末尾换行和 block 范围；补丁应用是原子的，重叠/越界或修改
 保护片段会返回错误且不产生部分结果，不持久化任何布局或会话状态。
-`src/core/visual-editor/flowchart/parser.ts` 是纯函数白名单解析器：保留 UTF-16 区间、行号/列号、注释、空行和原始文本，识别 flowchart/graph 的图头、基础节点形状、隐式节点、四种基础边和边标签；子图、指令、样式、扩展形状、边链、组边和多语句进入保护片段并降级。兼容级别固定为 `full`/`partial`/`preview`/`invalid`，不生成完整 Mermaid AST，也不把解析结果写回源码。
-`src/ui/mermaid/entity-map.ts` 只接受 `full` 解析结果，用窄选择器把节点和边映射到 Mermaid 12.4 SVG；节点/边数量、身份或标签不一致时整体返回 `degraded`，不根据 DOM 顺序猜测。
+`src/core/visual-editor/flowchart/parser.ts` 是纯函数白名单解析器：保留 UTF-16 区间、行号/列号、注释、空行和原始文本，识别 flowchart/graph 的图头、经典形状与 metadata 形状、隐式节点、四种基础边、边标签、node chain 和多段物理连线；`style`/`linkStyle` 可解析为可编辑属性，包括 `linkStyle default` 继承样式，`class` 语句会保留节点引用区间供 ID 改名级联。嵌套分组、指令、`classDef` 和交互语句仍按保护策略降级。边链中的每个连接符生成独立 `FlowchartEdge`，携带 `chainIndex`、`chainSize` 和两端表达式区间；删除中间段时把一条链安全拆成两条语句，不把布局信息写回源码。终点单边 marker 可独立配置；非空 start marker 必须与终点 marker 同类型，以匹配 Mermaid renderer 实际支持的 `double_arrow_*` 表达。`flowchart/config.ts` 只读取和编辑 YAML frontmatter 中的 `config.flowchart.curve`，同时读取 `config.layout` 供 UI 判断 ELK 限制，其余 frontmatter 保持原样。兼容级别固定为 `full`/`partial`/`preview`/`invalid`，不生成完整 Mermaid AST。
+`src/ui/mermaid/entity-map.ts` 只接受 `full` 解析结果，用窄选择器把节点和边映射到 Mermaid 12.4 SVG；连线 source ID 使用解析结果的全局边索引，节点/边数量、身份或标签不一致时整体返回 `degraded`，不根据 DOM 顺序猜测。
 `src/core/visual-editor/session.ts` 持有工作源码、解析结果、选择、操作记录和撤销/重做栈；操作通过 `applySourceEdits()` 原子应用，失败不污染历史，保存成功后由宿主调用 `markSaved()` rebase。
-`src/core/visual-editor/flowchart/operations.ts` 把节点/边标签、边类型、新增/删除和连接操作编译为 `SourceEdit[]`，只修改必要区间，不直接写回源码。
+`src/core/visual-editor/flowchart/operations.ts` 把节点/边标签、边类型、新增/删除、连接、分组成员移动、节点/分组 ID 改名和样式操作编译为 `SourceEdit[]`，只修改必要区间，不直接写回源码。ID 改名将声明、引用、边端点、`style` target 和已解析 `class` 引用合并为一个原子操作，因此一次 Undo 即可恢复。
 `src/core/visual-editor/block-location.ts` 只通过纯字符串扫描标准 fenced `mermaid` block，支持反引号/波浪线 fence、LF/CRLF、字符区间和阅读视图行区间；`replaceLocatedMermaidBlock()` 只替换目标源码区间并重新定位验证。`save.ts` 在读取当前 block 后再执行官方候选验证，验证成功才发起一次事务提交；revision、取消、会话销毁、写入失败或写后校验失败都会保留草稿且不覆盖原文。
 `src/adapters/obsidian/block-transaction.ts` 是唯一直接接触 `Editor`/`Vault` 的写回层：有打开的编辑器时使用一次 `Editor.transaction`，无编辑器时使用原子 `vault.process`；写前重新定位并检查 revision，写后重新读取完整文档，只允许目标 block 变化。`visual-editor-save.ts` 将官方 Mermaid parse/render 回调与事务端口组合，不把 Obsidian 对象传入 core。
-`visual-mode-modal.ts` 是 Obsidian 模态适配层：从阅读视图或实时预览收到同一个 `OpenVisualModeRequest` 后创建独立 `ObsidianDiagramSurface`，关闭时销毁 viewer、renderer 和观察器；Modal 内的 surface 禁用递归 Visual Mode action，不复制 SVG 或另建编辑状态。`main.ts` 保持单实例 Modal 并在主题、语言、配色、全局开关和插件卸载时同步处理。
+`visual-mode-modal.ts` 是 Obsidian 模态适配层：从阅读视图或实时预览收到同一个 `OpenVisualModeRequest` 后创建独立 `ObsidianDiagramSurface`，关闭时销毁 viewer、renderer 和观察器；Modal 内的 surface 禁用递归 Visual Mode action，不复制 SVG 或另建编辑状态。放大 surface 使用固定高度 fill 布局，并在满足完整 flowchart 编辑条件时自动进入编辑；不可编辑图型静默保留普通查看，不制造错误状态。编辑会话持续到面板关闭，关闭等同丢弃工作草稿，保存成功后仍保留编辑态；`main.ts` 保持单实例 Modal 并在主题、语言、配色、全局开关和插件卸载时同步处理。
 main.ts 只通过纯函数 `normalizeSettings()` 处理 `loadData()` 返回值，持久化
 字段名没有改变。浏览器 harness 不会进入 `main.js`，也不能替代 Obsidian
 CodeMirror、Editor.transaction、主题和生命周期手动验证。

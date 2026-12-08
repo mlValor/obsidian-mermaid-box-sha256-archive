@@ -11,7 +11,8 @@ export interface DiagramParseReason {
 
 export type FlowchartKeyword = "flowchart" | "graph";
 export type FlowchartDirection = "TB" | "TD" | "BT" | "LR" | "RL";
-export type FlowchartNodeShape =
+export type FlowchartLayout = "elk" | "dagre";
+export type FlowchartLegacyNodeShape =
   | "rectangle"
   | "rounded"
   | "stadium"
@@ -26,6 +27,63 @@ export type FlowchartNodeShape =
   | "parallelogram-left"
   | "trapezoid"
   | "trapezoid-inverted";
+export type FlowchartGenericNodeShape =
+  | "rect"
+  | "rounded"
+  | "stadium"
+  | "fr-rect"
+  | "cyl"
+  | "datastore"
+  | "folder"
+  | "bucket"
+  | "console"
+  | "browser"
+  | "person"
+  | "circle"
+  | "bang"
+  | "cloud"
+  | "diam"
+  | "hex"
+  | "lean-r"
+  | "lean-l"
+  | "trap-b"
+  | "trap-t"
+  | "dbl-circ"
+  | "text"
+  | "notch-rect"
+  | "lin-rect"
+  | "sm-circ"
+  | "fr-circ"
+  | "fork"
+  | "hourglass"
+  | "brace"
+  | "brace-r"
+  | "braces"
+  | "bolt"
+  | "doc"
+  | "delay"
+  | "h-cyl"
+  | "lin-cyl"
+  | "curv-trap"
+  | "div-rect"
+  | "tri"
+  | "win-pane"
+  | "f-circ"
+  | "notch-pent"
+  | "flip-tri"
+  | "sl-rect"
+  | "docs"
+  | "st-rect"
+  | "bow-rect"
+  | "cross-circ"
+  | "tag-doc"
+  | "tag-rect"
+  | "flag"
+  | "odd"
+  | "lin-doc";
+export type FlowchartNodeShape =
+  | FlowchartLegacyNodeShape
+  | FlowchartGenericNodeShape;
 export type FlowchartEdgeKind =
   | "arrow"
   | "line"
@@ -33,6 +91,20 @@ export type FlowchartEdgeKind =
   | "thick-arrow";
 export type FlowchartEdgeStroke = "normal" | "dotted" | "thick";
 export type FlowchartEdgeMarker = "none" | "arrow" | "circle" | "cross";
+export type FlowchartCurve =
+  | "basis"
+  | "bumpX"
+  | "bumpY"
+  | "cardinal"
+  | "catmullRom"
+  | "linear"
+  | "monotoneX"
+  | "monotoneY"
+  | "natural"
+  | "step"
+  | "stepAfter"
+  | "stepBefore"
+  | "rounded";
 
 export interface FlowchartHeader {
   readonly keyword: FlowchartKeyword;
@@ -78,7 +150,11 @@ export interface FlowchartEdge {
   readonly connectorRange: SourceRange;
   readonly fromRange: SourceRange;
   readonly toRange: SourceRange;
+  readonly fromExpressionRange: SourceRange;
+  readonly toExpressionRange: SourceRange;
   readonly statementRange: SourceRange;
+  readonly chainIndex: number;
+  readonly chainSize: number;
 }
 
 export interface FlowchartSubgraph {
@@ -94,6 +170,22 @@ export interface FlowchartSubgraph {
   readonly statementRange: SourceRange;
   readonly endRange: SourceRange;
   readonly memberIds: readonly string[];
+}
+
+export interface FlowchartStyleStatement {
+  readonly targetId: string | null;
+  readonly targetRange: SourceRange | null;
+  readonly edgeIndexes: readonly number[];
+  readonly isDefault: boolean;
+  readonly properties: Readonly<Record<string, string>>;
+  readonly statementRange: SourceRange;
+  readonly propertyRange: SourceRange;
+}
+
+export interface FlowchartClassReference {
+  readonly nodeId: string;
+  readonly idRange: SourceRange;
+  readonly statementRange: SourceRange;
 }
 
 export type FlowchartTriviaKind = "comment" | "blank";
@@ -112,8 +204,12 @@ export interface FlowchartParseResult {
   readonly nodes: readonly FlowchartNode[];
   readonly edges: readonly FlowchartEdge[];
   readonly subgraphs: readonly FlowchartSubgraph[];
+  readonly styles: readonly FlowchartStyleStatement[];
+  readonly classReferences: readonly FlowchartClassReference[];
   readonly trivia: readonly FlowchartTrivia[];
   readonly protectedSpans: readonly ProtectedSpan[];
+  readonly flowchartCurve: FlowchartCurve | null;
+  readonly flowchartLayout: string | null;
 }
 
 export type FlowchartOperationErrorCode =
@@ -126,6 +222,7 @@ export type FlowchartOperationErrorCode =
   | "duplicate_node_id"
   | "unsafe_insertion_point"
   | "invalid_connector"
+  | "invalid_style"
   | "subgraph_not_found"
   | "unsafe_subgraph_edit";
 

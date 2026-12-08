@@ -52,6 +52,7 @@ export interface HostDownload {
 
 export interface HostActions {
   copyText(text: string): Promise<HostResult>;
+  copyImage(image: Blob): Promise<HostResult>;
   downloadFile(file: HostDownload): Promise<HostResult>;
   notify(notification: HostNotification): Promise<HostResult>;
   openSourceEditor(request: OpenSourceEditorRequest): Promise<HostResult>;

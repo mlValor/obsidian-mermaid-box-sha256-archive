@@ -669,6 +669,18 @@ function validateParsedStructure(parsed: FlowchartParseResult): string[] {
     validateRange(source, edge.connectorRange, `${edgeName} connector`, problems);
     validateRange(source, edge.fromRange, `${edgeName} from range`, problems);
     validateRange(source, edge.toRange, `${edgeName} to range`, problems);
+    validateRange(
+      source,
+      edge.fromExpressionRange,
+      `${edgeName} from expression range`,
+      problems
+    );
+    validateRange(
+      source,
+      edge.toExpressionRange,
+      `${edgeName} to expression range`,
+      problems
+    );
     validateRange(source, edge.statementRange, `${edgeName} statement`, problems);
     if (edge.labelRange) {
       validateRange(source, edge.labelRange, `${edgeName} label`, problems);
@@ -678,6 +690,12 @@ function validateParsedStructure(parsed: FlowchartParseResult): string[] {
     }
     if (!containsRange(edge.statementRange, edge.connectorRange)) {
       problems.push(`${edgeName} connector is outside its statement`);
+    }
+    if (!containsRange(edge.statementRange, edge.fromExpressionRange)) {
+      problems.push(`${edgeName} from expression is outside its statement`);
+    }
+    if (!containsRange(edge.statementRange, edge.toExpressionRange)) {
+      problems.push(`${edgeName} to expression is outside its statement`);
     }
   }
 

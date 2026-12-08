@@ -4,6 +4,7 @@ import type {
   MermaidBlockLocateResult,
   MermaidBlockReplacementResult
 } from "../../types/visual-save";
+import { readMermaidSourceSlice } from "./fenced-source";
 
 const OPEN_FENCE_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*mermaid(?:[ \t]+.*)?$/i;
 const CLOSE_FENCE_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
@@ -155,20 +156,22 @@ function scanMermaidBlocks(documentText: string): readonly LocatedMermaidBlock[]
         continue;
       }
 
-      const rawSource = documentText.slice(opening.nextStart, closing.start);
-      const separator = rawSource.match(/(\r\n|\r|\n)$/)?.[0] ?? "";
-      const sourceTo = closing.start - separator.length;
+      const sourceSlice = readMermaidSourceSlice(
+        documentText,
+        opening.nextStart,
+        closing.start
+      );
       blocks.push({
         block: {
           filePath: "",
           blockFrom: opening.start,
           blockTo: closing.end,
-          sourceFrom: opening.nextStart,
-          sourceTo,
+          sourceFrom: sourceSlice.sourceFrom,
+          sourceTo: sourceSlice.sourceTo,
           lineStart: opening.number,
           lineEnd: closing.number
         },
-        source: documentText.slice(opening.nextStart, sourceTo)
+        source: sourceSlice.text
       });
       index = closingIndex;
       break;

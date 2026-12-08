@@ -167,6 +167,44 @@
       }
       .diagram-output { width: 100%; min-height: 290px; }
       .diagram-output .mermaid-box-viewer { margin: 0; }
+      body.harness-fill-layout {
+        height: 100vh;
+        overflow: hidden;
+      }
+      body.harness-fill-layout .layout {
+        height: calc(100vh - 73px);
+        min-height: 0;
+        overflow: hidden;
+      }
+      body.harness-fill-layout .workspace,
+      body.harness-fill-layout .workspace-grid {
+        height: 100%;
+        min-height: 0;
+      }
+      body.harness-fill-layout .workspace {
+        grid-template-rows: minmax(0, 1fr) auto;
+      }
+      body.harness-fill-layout .workspace-grid {
+        grid-template-rows: minmax(0, 1fr);
+      }
+      body.harness-fill-layout .workspace-grid > .panel:first-child {
+        display: none;
+      }
+      body.harness-fill-layout .diagram-frame {
+        display: flex;
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
+      }
+      body.harness-fill-layout .diagram-output {
+        display: flex;
+        height: 100%;
+        min-height: 0;
+      }
+      body.harness-fill-layout .diagram-output > .mermaid-box-viewer {
+        flex: 1 1 auto;
+        height: 100%;
+      }
       .diagnostic-block { margin-top: 1rem; }
       .diagnostic-block h2 {
         margin: 0 0 0.45rem;
@@ -219,8 +257,12 @@
             <option value="narrow">Narrow flow</option>
             <option value="tall">Tall flowchart</option>
             <option value="shapes">All classic node shapes</option>
-            <option value="edges">Edge presets</option>
+            <option value="allShapes">All Mermaid 12.4 shapes</option>
+            <option value="edges">Edge presets and chains</option>
             <option value="groups">One-level group</option>
+            <option value="groupedChains">Groups with chained edges</option>
+            <option value="sequence">Sequence diagram (preview only)</option>
+            <option value="configured">YAML config + flowchart</option>
             <option value="protected">Protected class syntax</option>
             <option value="unsupported">Unsupported editing syntax</option>
             <option value="invalid">Invalid syntax</option>
@@ -237,6 +279,12 @@
             <option value="forest">Mermaid Forest</option>
             <option value="neutral">Mermaid Neutral</option>
             <option value="base">Mermaid Base</option>
+            <option value="neo">Mermaid Neo</option>
+            <option value="neo-dark">Mermaid Neo Dark</option>
+            <option value="redux">Mermaid Redux</option>
+            <option value="redux-dark">Mermaid Redux Dark</option>
+            <option value="redux-color">Mermaid Redux Color</option>
+            <option value="redux-dark-color">Mermaid Redux Dark Color</option>
           </select>
         </div>
         <div class="field">

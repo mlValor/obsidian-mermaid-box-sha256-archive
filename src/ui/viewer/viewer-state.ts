@@ -2,6 +2,7 @@ export type ViewerFitMode =
   | "default"
   | "actual"
   | "fit-width"
+  | "fit-page"
   | "manual";
 
 export interface ViewerContentSize {
@@ -142,6 +143,75 @@ export function calculateFitWidthViewport(
   options: ViewerFitOptions = {}
 ): ViewerFitResult {
   return calculateFittedWidthViewport(content, viewportWidth, options);
+}
+
+export function calculateFitPageViewport(
+  content: ViewerContentSize,
+  viewportWidth: number,
+  viewportHeight: number,
+  options: ViewerFitOptions = {}
+): ViewerFitResult {
+  const horizontalPadding = normalizeNonNegative(
+    options.horizontalPadding,
+    DEFAULT_HORIZONTAL_PADDING
+  );
+  const verticalPadding = normalizeNonNegative(
+    options.verticalPadding,
+    DEFAULT_VERTICAL_PADDING
+  );
+  const measuredViewportWidth = normalizePositive(viewportWidth, 1);
+  const measuredViewportHeight = normalizePositive(viewportHeight, 1);
+  const contentWidth = normalizePositive(content.width, 0);
+  const contentHeight = normalizePositive(content.height, 0);
+
+  if (contentWidth <= 0 || contentHeight <= 0) {
+    return {
+      state: {
+        ...createInitialViewerState(),
+        fitMode: "fit-page",
+        viewportWidth: measuredViewportWidth,
+        viewportHeight: measuredViewportHeight
+      },
+      scaledWidth: 0,
+      scaledHeight: 0
+    };
+  }
+
+  const availableWidth = Math.max(
+    1,
+    measuredViewportWidth - horizontalPadding * 2
+  );
+  const availableHeight = Math.max(
+    1,
+    measuredViewportHeight - verticalPadding * 2
+  );
+  const fitScale = Math.min(
+    availableWidth / contentWidth,
+    availableHeight / contentHeight
+  );
+  const displayScale = clamp(
+    options.allowUpscale === true ? fitScale : Math.min(1, fitScale),
+    MIN_FIT_SCALE,
+    MAX_FIT_SCALE
+  );
+  const scaledWidth = contentWidth * displayScale;
+  const scaledHeight = contentHeight * displayScale;
+
+  return {
+    state: {
+      scale: displayScale,
+      baseScale: 1,
+      translateX: (measuredViewportWidth - scaledWidth) / 2,
+      translateY: (measuredViewportHeight - scaledHeight) / 2,
+      fitMode: "fit-page",
+      viewportWidth: measuredViewportWidth,
+      viewportHeight: measuredViewportHeight,
+      contentWidth,
+      contentHeight
+    },
+    scaledWidth,
+    scaledHeight
+  };
 }
 
 function calculateFittedWidthViewport(

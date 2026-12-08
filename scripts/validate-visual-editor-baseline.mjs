@@ -15,8 +15,10 @@ const requiredFiles = [
   "visual-editor-0.2-baseline-manual.md",
   "visual-editor-0.2-baseline-variants.json",
   "visual-editor-0.3-shapes.md",
+  "visual-editor-0.3-all-shapes.md",
   "visual-editor-0.3-edges.md",
   "visual-editor-0.3-groups.md",
+  "visual-editor-0.3-config.md",
   "visual-editor-0.3-protected.md",
   "visual-editor-0.3-manual.md",
   "visual-editor-0.3-performance.json"
@@ -32,7 +34,66 @@ for (const file of requiredFiles) {
   await access(path.join(root, file));
 }
 
+const styles = await readFile(path.join("styles.css"), "utf8");
+for (const [selector, row] of [
+  [".mermaid-box-visual-editor-toolbar", "1"],
+  [".mermaid-box-visual-editor-body", "2"],
+  [".mermaid-box-visual-editor-resize-handle--bottom", "3"],
+  [".mermaid-box-visual-editor-source", "4"],
+  [".mermaid-box-visual-editor-status", "5"]
+]) {
+  const rule = new RegExp(
+    `${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{[^}]*grid-row:\\s*${row};`,
+    "s"
+  );
+  assert(
+    rule.test(styles),
+    `${selector} must pin grid-row: ${row} so hidden controls cannot collapse the viewer`
+  );
+}
+
+for (const [selector, zIndex] of [
+  [".mermaid-box-visual-editor-hit--group", "1"],
+  [".mermaid-box-visual-editor-hit--edge", "3"],
+  [".mermaid-box-visual-editor-hit--node", "4"]
+]) {
+  const rule = new RegExp(
+    `${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{[^}]*z-index:\\s*${zIndex};`,
+    "s"
+  );
+  assert(
+    rule.test(styles),
+    `${selector} must keep its explicit hit-testing layer`
+  );
+}
+assert(
+  styles.includes(".mermaid-box-visual-editor-membership-ghost"),
+  "membership dragging must expose a visible drag ghost"
+);
+assert(
+  /\.mermaid-box-visual-editor-hit--group\s*\{[^}]*pointer-events:\s*auto;/s.test(
+    styles
+  ) && !styles.includes(".mermaid-box-visual-editor-group-handle"),
+  "group backgrounds must remain selectable below the higher edge and node hit layers"
+);
+assert(
+  styles.includes(".mermaid-box-error__copy"),
+  "render errors must expose a copy action"
+);
+assert(
+  styles.includes(".mermaid-box-viewer-grid-enabled"),
+  "viewer must provide the toggleable dot grid background"
+);
+assert(
+  styles.includes(".mermaid-box-visual-mode-modal .modal-titlebar"),
+  "visual mode modal titlebar must expose drag affordance"
+);
+
 const mermaid = await createMermaidParser();
+assert(
+  mermaid.mermaidAPI.getConfig().layout === "elk",
+  "Mermaid 12.4 must retain its ELK default so curve availability matches the host renderer"
+);
 const simpleFile = "visual-editor-0.2-baseline-simple.md";
 const commentsFile = "visual-editor-0.2-baseline-comments.md";
 const tallFile = "visual-editor-0.2-baseline-tall.md";
@@ -49,8 +110,10 @@ for (const file of [
   unsupportedFile,
   invalidFile,
   "visual-editor-0.3-shapes.md",
+  "visual-editor-0.3-all-shapes.md",
   "visual-editor-0.3-edges.md",
   "visual-editor-0.3-groups.md",
+  "visual-editor-0.3-config.md",
   protectedFile
 ]) {
   const text = await readFile(path.join(root, file), "utf8");
@@ -131,6 +194,95 @@ for (const size of performance.sizes) {
       }`
     );
   });
+}
+
+const connectorStarts = {
+  none: "",
+  arrow: "<",
+  circle: "o",
+  cross: "x"
+};
+const connectorEnds = {
+  normal: {
+    none: "-",
+    arrow: ">",
+    circle: "o",
+    cross: "x"
+  },
+  dotted: {
+    none: "-",
+    arrow: "->",
+    circle: "-o",
+    cross: "-x"
+  },
+  thick: {
+    none: "=",
+    arrow: ">",
+    circle: "o",
+    cross: "x"
+  }
+};
+const connectorBodies = {
+  normal: "--",
+  dotted: "-.",
+  thick: "=="
+};
+for (const stroke of Object.keys(connectorBodies)) {
+  for (const [startMarker, startToken] of Object.entries(connectorStarts)) {
+    for (const [endMarker, endToken] of Object.entries(
+      connectorEnds[stroke]
+    )) {
+      const connector =
+        `${startToken}${connectorBodies[stroke]}${endToken}`;
+      await mermaid.parse(`flowchart LR\nA ${connector} B`).catch((error) => {
+        throw new Error(
+          `${stroke}/${startMarker}/${endMarker} connector ${connector} should parse: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      });
+    }
+  }
+}
+
+const pairedMarkerDiagram = await mermaid.mermaidAPI.getDiagramFromText(
+  "flowchart LR\nA o-.-o B"
+);
+assert(
+  pairedMarkerDiagram.db.getEdges()[0]?.type === "double_arrow_circle",
+  "Mermaid must preserve a start marker only when both endpoints share marker type"
+);
+
+const tbDirection = await mermaid.mermaidAPI.getDiagramFromText(
+  "flowchart TB\nA --> B"
+);
+const tdDirection = await mermaid.mermaidAPI.getDiagramFromText(
+  "flowchart TD\nA --> B"
+);
+assert(
+  tbDirection.db.getDirection() === "TB" &&
+    tdDirection.db.getDirection() === "TB",
+  "Mermaid must normalize TD to TB because they are top-down aliases"
+);
+
+for (const curve of [
+  "basis",
+  "bumpX",
+  "bumpY",
+  "cardinal",
+  "catmullRom",
+  "linear",
+  "monotoneX",
+  "monotoneY",
+  "natural",
+  "step",
+  "stepAfter",
+  "stepBefore",
+  "rounded"
+]) {
+  await mermaid.parse(
+    `---\nconfig:\n  flowchart:\n    curve: ${curve}\n---\nflowchart LR\nA --> B`
+  );
 }
 
 console.log(

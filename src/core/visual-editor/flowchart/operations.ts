@@ -4,10 +4,13 @@ import type {
 } from "../../../types/editor";
 import type {
   FlowchartDirection,
+  FlowchartCurve,
   FlowchartEdge,
   FlowchartEdgeMarker,
   FlowchartEdgeKind,
   FlowchartEdgeStroke,
+  FlowchartLayout,
+  FlowchartLegacyNodeShape,
   FlowchartNode,
   FlowchartNodeShape,
   FlowchartOperationFailure,
@@ -15,6 +18,13 @@ import type {
   FlowchartParseResult,
   FlowchartSubgraph
 } from "../../../types/visual-operations";
+import {
+  isLegacyFlowchartNodeShape
+} from "./shapes";
+import {
+  planFlowchartCurveEdit,
+  planFlowchartLayoutEdit
+} from "./config";
 
 const EDGE_TOKENS: Record<FlowchartEdgeKind, string> = {
   arrow: "-->",
@@ -24,7 +34,7 @@ const EDGE_TOKENS: Record<FlowchartEdgeKind, string> = {
 };
 
 const SHAPE_TOKENS: Record<
-  FlowchartNodeShape,
+  FlowchartLegacyNodeShape,
   { readonly open: string; readonly close: string }
 > = {
   rectangle: { open: "[", close: "]" },
@@ -44,6 +54,7 @@ const SHAPE_TOKENS: Record<
 };
 
 const NODE_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.]*$/;
+const SUBGRAPH_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 export function editFlowchartNodeLabel(
   parsed: FlowchartParseResult,
@@ -274,7 +285,7 @@ export function changeFlowchartEdgeStyle(
   ) {
     return failure(
       "invalid_connector",
-      "Mermaid requires matching start and end marker types."
+      "Mermaid renders a start marker only when both endpoints use the same marker type."
     );
   }
   const connector = buildConnector(style);
@@ -285,6 +296,203 @@ export function changeFlowchartEdgeStyle(
     ok: true,
     edits: [createEdit(edge.connectorRange, replacement, operationId)],
     description: `Change edge ${edgeIndex} connector style`
+  };
+}
+
+export function changeFlowchartCurve(
+  parsed: FlowchartParseResult,
+  curve: FlowchartCurve | null,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const plan = planFlowchartCurveEdit(parsed.source, curve);
+  if (!plan) {
+    return {
+      ok: true,
+      edits: [],
+      description:
+        curve === null
+          ? "Keep the Mermaid default flowchart curve"
+          : `Keep flowchart curve ${curve}`
+    };
+  }
+  return {
+    ok: true,
+    edits: [createEdit(plan.range, plan.replacement, operationId)],
+    description:
+      curve === null
+        ? "Remove the flowchart curve override"
+        : `Change flowchart curve to ${curve}`
+  };
+}
+
+export function changeFlowchartLayout(
+  parsed: FlowchartParseResult,
+  layout: FlowchartLayout | null,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const plan = planFlowchartLayoutEdit(parsed.source, layout);
+  if (!plan) {
+    return {
+      ok: true,
+      edits: [],
+      description:
+        layout === null
+          ? "Use Mermaid's default flowchart layout"
+          : `Use the ${layout} flowchart layout`
+    };
+  }
+  return {
+    ok: true,
+    edits: [createEdit(plan.range, plan.replacement, operationId)],
+    description:
+      layout === null
+        ? "Remove the explicit flowchart layout"
+        : `Change the flowchart layout to ${layout}`
+  };
+}
+
+export function updateFlowchartEntityStyle(
+  parsed: FlowchartParseResult,
+  targetId: string,
+  patch: Readonly<Record<string, string>>,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (
+    !parsed.nodes.some((node) => node.id === targetId) &&
+    !parsed.subgraphs.some((subgraph) => subgraph.id === targetId)
+  ) {
+    return failure("node_not_found", `Style target ${targetId} was not found.`);
+  }
+  if (!isSafeStylePatch(patch)) {
+    return failure("invalid_style", "Style keys and values must be single-line CSS values.");
+  }
+
+  const existing = [...parsed.styles]
+    .reverse()
+    .find((style) => style.targetId === targetId);
+  const properties = mergeStyleProperties(existing?.properties ?? {}, patch);
+  if (existing) {
+    return {
+      ok: true,
+      edits: [
+        Object.keys(properties).length === 0
+          ? deleteLineEdit(parsed.source, existing.statementRange, operationId)
+          : createEdit(
+              existing.statementRange,
+              `style ${targetId} ${formatStyleProperties(properties)}`,
+              operationId
+            )
+      ],
+      description: `Update visual style for ${targetId}`
+    };
+  }
+
+  if (Object.keys(properties).length === 0) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Clear visual style for ${targetId}`
+    };
+  }
+  const insertion = styleInsertionPoint(parsed);
+  if (insertion === null) {
+    return failure("unsafe_insertion_point", "No safe style insertion point was found.");
+  }
+  return {
+    ok: true,
+    edits: [
+      createInsertion(
+        insertion,
+        `${detectEol(parsed.source)}style ${targetId} ${formatStyleProperties(properties)}`,
+        operationId
+      )
+    ],
+    description: `Add visual style for ${targetId}`
+  };
+}
+
+export function updateFlowchartEdgeAppearance(
+  parsed: FlowchartParseResult,
+  edgeIndex: number,
+  patch: Readonly<Record<string, string>>,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!parsed.edges[edgeIndex]) {
+    return failure("edge_not_found", `Edge index ${edgeIndex} was not found.`);
+  }
+  if (!isSafeStylePatch(patch)) {
+    return failure("invalid_style", "Style keys and values must be single-line CSS values.");
+  }
+
+  const exact = [...parsed.styles]
+    .reverse()
+    .find(
+      (style) =>
+        style.edgeIndexes.length === 1 &&
+        style.edgeIndexes[0] === edgeIndex
+    );
+  const inherited = [...parsed.styles]
+    .reverse()
+    .find(
+      (style) => style.isDefault || style.edgeIndexes.includes(edgeIndex)
+    );
+  const properties = mergeStyleProperties(
+    exact?.properties ?? inherited?.properties ?? {},
+    patch
+  );
+  if (exact) {
+    return {
+      ok: true,
+      edits: [
+        Object.keys(properties).length === 0
+          ? deleteLineEdit(parsed.source, exact.statementRange, operationId)
+          : createEdit(
+              exact.statementRange,
+              `linkStyle ${edgeIndex} ${formatStyleProperties(properties)}`,
+              operationId
+            )
+      ],
+      description: `Update visual style for edge ${edgeIndex}`
+    };
+  }
+
+  if (Object.keys(properties).length === 0) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Clear visual style for edge ${edgeIndex}`
+    };
+  }
+  const insertion = styleInsertionPoint(parsed);
+  if (insertion === null) {
+    return failure("unsafe_insertion_point", "No safe style insertion point was found.");
+  }
+  return {
+    ok: true,
+    edits: [
+      createInsertion(
+        insertion,
+        `${detectEol(parsed.source)}linkStyle ${edgeIndex} ${formatStyleProperties(properties)}`,
+        operationId
+      )
+    ],
+    description: `Add visual style for edge ${edgeIndex}`
   };
 }
 
@@ -374,19 +582,27 @@ export function buildConnector(style: {
         : style.startMarker === "cross"
           ? "x"
           : "";
-  const prefix =
+  const body =
     style.stroke === "dotted" ? "-." : style.stroke === "thick" ? "==" : "--";
   const end =
-    style.endMarker === "arrow"
-      ? ">"
-      : style.endMarker === "circle"
-        ? "o"
-        : style.endMarker === "cross"
-          ? "x"
-          : style.stroke === "thick"
-            ? "="
-            : "-";
-  return `${start}${prefix}${end}`;
+    style.stroke === "dotted"
+      ? style.endMarker === "arrow"
+        ? "->"
+        : style.endMarker === "circle"
+          ? "-o"
+          : style.endMarker === "cross"
+            ? "-x"
+            : "-"
+      : style.endMarker === "arrow"
+        ? ">"
+        : style.endMarker === "circle"
+          ? "o"
+          : style.endMarker === "cross"
+            ? "x"
+            : style.stroke === "thick"
+              ? "="
+              : "-";
+  return `${start}${body}${end}`;
 }
 
 export function deleteFlowchartEdge(
@@ -402,9 +618,13 @@ export function deleteFlowchartEdge(
   if (!edge) {
     return failure("edge_not_found", `Edge index ${edgeIndex} was not found in the parsed flowchart.`);
   }
+  const edits =
+    edge.chainSize <= 1
+      ? [deleteLineEdit(parsed.source, edge.statementRange, operationId)]
+      : [createChainEdgeDeleteEdit(parsed.source, edge, operationId)];
   return {
     ok: true,
-    edits: [deleteLineEdit(parsed.source, edge.statementRange, operationId)],
+    edits,
     description: `Delete edge ${edge.fromId} -> ${edge.toId}`,
     affectedEdgeCount: 1
   };
@@ -600,7 +820,7 @@ export function addFlowchartEdge(
   ) {
     return failure(
       "invalid_connector",
-      "Mermaid requires matching start and end marker types."
+      "Mermaid renders a start marker only when both endpoints use the same marker type."
     );
   }
   const connector = `${buildConnector(style)}${label ? `|${quoteLabel(label)}|` : ""}`;
@@ -635,7 +855,7 @@ export function createFlowchartSubgraph(
     return failure("invalid_label", "Subgraph titles cannot be empty or contain line breaks.");
   }
   const subgraphId = input.subgraphId ?? nextSubgraphId(parsed);
-  if (!NODE_ID_PATTERN.test(subgraphId)) {
+  if (!SUBGRAPH_ID_PATTERN.test(subgraphId)) {
     return failure(
       "invalid_node_id",
       "Subgraph IDs must use letters, numbers, underscores, or dots."
@@ -745,6 +965,122 @@ export function renameFlowchartSubgraph(
       )
     ],
     description: `Rename subgraph ${subgraphId}`
+  };
+}
+
+export function renameFlowchartNode(
+  parsed: FlowchartParseResult,
+  nodeId: string,
+  nextId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!NODE_ID_PATTERN.test(nextId)) {
+    return failure(
+      "invalid_node_id",
+      "Node IDs must start with a letter, number, or underscore and contain only letters, numbers, underscores, or dots."
+    );
+  }
+  const node = parsed.nodes.find((item) => item.id === nodeId);
+  if (!node) {
+    return failure("node_not_found", `Node ${nodeId} was not found.`);
+  }
+  if (nodeId === nextId) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Keep node ID ${nodeId}`
+    };
+  }
+  if (
+    parsed.nodes.some((item) => item.id === nextId) ||
+    parsed.subgraphs.some((item) => item.id === nextId)
+  ) {
+    return failure("duplicate_node_id", `Node ID ${nextId} already exists.`);
+  }
+
+  const ranges: SourceRange[] = [
+    ...node.declarations.map((declaration) => declaration.idRange),
+    ...node.references.map((reference) => reference.idRange),
+    ...parsed.classReferences
+      .filter((reference) => reference.nodeId === nodeId)
+      .map((reference) => reference.idRange),
+    ...parsed.styles
+      .filter((style) => style.targetId === nodeId && style.targetRange)
+      .map((style) => style.targetRange as SourceRange)
+  ];
+  return {
+    ok: true,
+    edits: uniqueRanges(ranges).map((range, index) =>
+      createEdit(range, nextId, `${operationId}-${index}`)
+    ),
+    description: `Rename node ${nodeId} to ${nextId}`
+  };
+}
+
+export function renameFlowchartSubgraphId(
+  parsed: FlowchartParseResult,
+  subgraphId: string,
+  nextId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  if (!SUBGRAPH_ID_PATTERN.test(nextId)) {
+    return failure(
+      "invalid_node_id",
+      "Subgraph IDs must use letters, numbers, underscores, or dots."
+    );
+  }
+  const subgraph = findSubgraph(parsed, subgraphId);
+  if (!subgraph) {
+    return failure(
+      "subgraph_not_found",
+      `Subgraph ${subgraphId} was not found.`
+    );
+  }
+  if (subgraphId === nextId) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Keep subgraph ID ${subgraphId}`
+    };
+  }
+  if (
+    parsed.nodes.some((item) => item.id === nextId) ||
+    parsed.subgraphs.some((item) => item.id === nextId)
+  ) {
+    return failure("duplicate_node_id", `Subgraph ID ${nextId} already exists.`);
+  }
+
+  const edits: SourceEdit[] = [];
+  if (subgraph.idRange) {
+    edits.push(createEdit(subgraph.idRange, nextId, `${operationId}-id`));
+  } else {
+    edits.push(
+      createEdit(
+        subgraph.headerRange,
+        `subgraph ${nextId}[${quoteLabel(subgraph.title)}]`,
+        `${operationId}-header`
+      )
+    );
+  }
+  for (const style of parsed.styles) {
+    if (style.targetId === subgraphId && style.targetRange) {
+      edits.push(
+        createEdit(style.targetRange, nextId, `${operationId}-style-${edits.length}`)
+      );
+    }
+  }
+  return {
+    ok: true,
+    edits,
+    description: `Rename subgraph ${subgraphId} to ${nextId}`
   };
 }
 
@@ -872,6 +1208,74 @@ export function addFlowchartNodeToSubgraph(
   };
 }
 
+export function moveFlowchartNodeToSubgraph(
+  parsed: FlowchartParseResult,
+  sourceSubgraphId: string,
+  targetSubgraphId: string,
+  nodeId: string,
+  operationId?: string
+): FlowchartOperationResult {
+  const editableFailure = requireEditable(parsed);
+  if (editableFailure) {
+    return editableFailure;
+  }
+  const source = findSubgraph(parsed, sourceSubgraphId);
+  const target = findSubgraph(parsed, targetSubgraphId);
+  if (!source || !target) {
+    return failure(
+      "subgraph_not_found",
+      `Subgraph ${!source ? sourceSubgraphId : targetSubgraphId} was not found.`
+    );
+  }
+  if (source.id === target.id) {
+    return {
+      ok: true,
+      edits: [],
+      description: `Node ${nodeId} is already in subgraph ${target.id}`
+    };
+  }
+  const node = parsed.nodes.find((item) => item.id === nodeId);
+  if (!node || node.subgraphId !== source.id) {
+    return failure(
+      "node_not_found",
+      `Node ${nodeId} is not a member of ${source.id}.`
+    );
+  }
+  const declaration = node.declarations.find(
+    (item) =>
+      item.statementRange.start >= source.contentRange.start &&
+      item.statementRange.end <= source.contentRange.end
+  );
+  if (!declaration || node.declarations.length !== 1) {
+    return failure(
+      "unsafe_subgraph_edit",
+      "Moving a member requires one standalone declaration inside the source group."
+    );
+  }
+  const statement = parsed.source.slice(
+    findLineStart(parsed.source, declaration.statementRange.start),
+    findLineEndIncludingEol(parsed.source, declaration.statementRange.end)
+  );
+  return {
+    ok: true,
+    edits: [
+      deleteLineEdit(
+        parsed.source,
+        declaration.statementRange,
+        `${operationId}-remove`
+      ),
+      createInsertion(
+        target.endRange.start,
+        statement.endsWith("\n") || statement.endsWith("\r")
+          ? statement
+          : `${statement}${detectEol(parsed.source)}`,
+        `${operationId}-insert`
+      )
+    ],
+    description: `Move node ${nodeId} from ${source.id} to ${target.id}`
+  };
+}
+
 export function removeFlowchartNodeFromSubgraph(
   parsed: FlowchartParseResult,
   subgraphId: string,
@@ -963,6 +1367,9 @@ function renderNodeShape(
   shape: FlowchartNodeShape
 ): string {
   const quoted = quoteLabel(label);
+  if (!isLegacyFlowchartNodeShape(shape)) {
+    return `@{ shape: ${shape}, label: ${quoted} }`;
+  }
   const token = SHAPE_TOKENS[shape];
   return `${token.open}${quoted}${token.close}`;
 }
@@ -1009,6 +1416,20 @@ function findSubgraph(
   return parsed.subgraphs.find((subgraph) => subgraph.id === subgraphId) ?? null;
 }
 
+function uniqueRanges(ranges: readonly SourceRange[]): SourceRange[] {
+  const seen = new Set<string>();
+  const result: SourceRange[] = [];
+  for (const range of ranges) {
+    const key = `${range.start}:${range.end}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(range);
+  }
+  return result.sort((left, right) => left.start - right.start);
+}
+
 function insertionPoint(parsed: FlowchartParseResult): number | null {
   const ranges: SourceRange[] = [];
   if (parsed.header) {
@@ -1039,6 +1460,52 @@ function insertionPoint(parsed: FlowchartParseResult): number | null {
   return point;
 }
 
+function styleInsertionPoint(parsed: FlowchartParseResult): number | null {
+  const base = insertionPoint(parsed);
+  if (base === null) {
+    return null;
+  }
+  const styleEnd = parsed.styles.reduce(
+    (end, style) => Math.max(end, style.statementRange.end),
+    base
+  );
+  return findLineEnd(parsed.source, styleEnd);
+}
+
+function mergeStyleProperties(
+  existing: Readonly<Record<string, string>>,
+  patch: Readonly<Record<string, string>>
+): Record<string, string> {
+  const properties: Record<string, string> = { ...existing };
+  for (const [key, value] of Object.entries(patch)) {
+    const trimmed = value.trim();
+    if (trimmed) {
+      properties[key] = trimmed;
+    } else {
+      delete properties[key];
+    }
+  }
+  return properties;
+}
+
+function formatStyleProperties(
+  properties: Readonly<Record<string, string>>
+): string {
+  return Object.entries(properties)
+    .map(([key, value]) => `${key}:${value}`)
+    .join(",");
+}
+
+function isSafeStylePatch(
+  patch: Readonly<Record<string, string>>
+): boolean {
+  return Object.entries(patch).every(
+    ([key, value]) =>
+      /^[A-Za-z-]+$/.test(key) &&
+      !/[\r\n{}]/.test(value)
+  );
+}
+
 function deleteLineEdit(
   source: string,
   statementRange: SourceRange,
@@ -1052,6 +1519,44 @@ function deleteLineEdit(
     origin: "visual-editor",
     operationId
   };
+}
+
+function createChainEdgeDeleteEdit(
+  source: string,
+  edge: FlowchartEdge,
+  operationId?: string
+): SourceEdit {
+  if (edge.chainIndex <= 0) {
+    return createEdit(
+      edge.statementRange,
+      source.slice(edge.toExpressionRange.start, edge.statementRange.end),
+      operationId
+    );
+  }
+  if (edge.chainIndex >= edge.chainSize - 1) {
+    return createEdit(
+      edge.statementRange,
+      source.slice(edge.statementRange.start, edge.fromExpressionRange.end),
+      operationId
+    );
+  }
+
+  const prefix = source.slice(
+    edge.statementRange.start,
+    edge.fromExpressionRange.end
+  );
+  const suffix = source.slice(
+    edge.toExpressionRange.start,
+    edge.statementRange.end
+  );
+  const lineStart = findLineStart(source, edge.statementRange.start);
+  const indentation = source.slice(lineStart, edge.statementRange.start);
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  return createEdit(
+    edge.statementRange,
+    `${prefix}${eol}${indentation}${suffix}`,
+    operationId
+  );
 }
 
 function createEdit(

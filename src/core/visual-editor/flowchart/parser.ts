@@ -5,15 +5,25 @@ import type {
   FlowchartDirection,
   FlowchartEdge,
   FlowchartEdgeKind,
+  FlowchartClassReference,
+  FlowchartCurve,
   FlowchartHeader,
   FlowchartNode,
   FlowchartNodeDeclaration,
   FlowchartNodeReference,
   FlowchartNodeShape,
   FlowchartParseResult,
+  FlowchartStyleStatement,
   FlowchartTrivia
 } from "../../../types/visual-operations";
 import { createProtectedSpan } from "../source-model";
+import {
+  readFlowchartCurve,
+  readFlowchartLayout
+} from "./config";
+import {
+  isFlowchartNodeShape
+} from "./shapes";
 
 const FLOWCHART_HEADER_PATTERN =
   /^(flowchart|graph)[ \t]+(TB|TD|BT|LR|RL)(?:[ \t]*;)?[ \t]*$/;
@@ -75,11 +85,6 @@ const UNSUPPORTED_STATEMENT_RULES: readonly {
   readonly message: string;
 }[] = [
   {
-    pattern: /^(?:style|linkStyle)\b/,
-    code: "flowchart_style_not_supported",
-    message: "Flowchart style statements are protected in 0.3."
-  },
-  {
     pattern: /^(?:click|callback|call|href)\b/,
     code: "flowchart_interaction_not_supported",
     message: "Flowchart interaction statements are protected in 0.3."
@@ -139,6 +144,7 @@ interface ParsedNodeExpression {
   readonly idRange: SourceRange;
   readonly shapeRange: SourceRange | null;
   readonly labelRange: SourceRange | null;
+  readonly expressionRange: SourceRange;
   readonly nextIndex: number;
 }
 
@@ -155,9 +161,8 @@ interface ConnectorParse {
 }
 
 interface ParsedStatement {
-  readonly from: ParsedNodeExpression;
-  readonly to: ParsedNodeExpression | null;
-  readonly connector: ConnectorParse | null;
+  readonly nodes: readonly ParsedNodeExpression[];
+  readonly connectors: readonly ConnectorParse[];
   readonly statementRange: SourceRange;
 }
 
@@ -192,16 +197,21 @@ type StatementParseResult =
 
 export function parseFlowchart(source: string): FlowchartParseResult {
   const ranges = createRangeFactory(source);
+  const flowchartCurve = readFlowchartCurve(source);
+  const flowchartLayout = readFlowchartLayout(source);
   const trivia: FlowchartTrivia[] = [];
   const reasons: DiagramParseReason[] = [];
   const protectedSpans: ProtectedSpan[] = [];
   const nodesById = new Map<string, MutableNode>();
   const edges: FlowchartEdge[] = [];
   const subgraphs: MutableSubgraph[] = [];
+  const styles: FlowchartStyleStatement[] = [];
+  const classReferences: FlowchartClassReference[] = [];
   let compatibility: DiagramCompatibility = "full";
   let header: FlowchartHeader | null = null;
   let activeSubgraph: MutableSubgraph | null = null;
   let nestedSubgraphDepth = 0;
+  let frontmatterState: "available" | "inside" | "done" = "available";
   let stopped = false;
 
   for (const line of scanSourceLines(source)) {
@@ -242,6 +252,20 @@ export function parseFlowchart(source: string): FlowchartParseResult {
       continue;
     }
 
+    if (!header && frontmatterState !== "done") {
+      if (frontmatterState === "inside") {
+        if (raw === "---") {
+          frontmatterState = "done";
+        }
+        continue;
+      }
+      if (raw === "---") {
+        frontmatterState = "inside";
+        continue;
+      }
+      frontmatterState = "done";
+    }
+
     if (!header) {
       const nonFlowchart = NON_FLOWCHART_HEADER_PATTERN.test(raw);
       if (nonFlowchart) {
@@ -262,8 +286,12 @@ export function parseFlowchart(source: string): FlowchartParseResult {
           nodesById,
           edges,
         subgraphs,
+        styles,
+          classReferences,
           trivia,
-          protectedSpans
+          protectedSpans,
+          flowchartCurve,
+          flowchartLayout
         );
       }
 
@@ -385,7 +413,42 @@ export function parseFlowchart(source: string): FlowchartParseResult {
       }
     }
 
+    const parsedStyle = parseStyleStatement(
+      raw,
+      trimmed.start,
+      ranges
+    );
+    if (parsedStyle.kind === "success") {
+      styles.push(parsedStyle.style);
+      continue;
+    }
+    if (parsedStyle.kind === "invalid") {
+      compatibility = raiseCompatibility(compatibility, "partial");
+      reasons.push({
+        code: "invalid_style_statement",
+        message: parsedStyle.message,
+        level: "partial",
+        range: ranges.create(trimmed.start, trimmed.end)
+      });
+      addProtectedSpan(
+        protectedSpans,
+        source,
+        ranges.create(trimmed.start, trimmed.end),
+        parsedStyle.message
+      );
+      continue;
+    }
+
     if (/^(?:classDef|class)\b/.test(raw)) {
+      const parsedClassReferences = parseClassReferences(
+        raw,
+        trimmed.start,
+        ranges
+      );
+      if (parsedClassReferences) {
+        classReferences.push(...parsedClassReferences);
+        continue;
+      }
       addProtectedSpan(
         protectedSpans,
         source,
@@ -455,27 +518,36 @@ export function parseFlowchart(source: string): FlowchartParseResult {
 
     const statement = attempted.statement;
     const subgraphId = activeSubgraph?.id ?? null;
-    const duplicateFrom = registerNode(
-      statement.from,
-      statement.statementRange,
-      nodesById,
-      subgraphId
-    );
-    const duplicateTo = statement.to
-      ? registerNode(statement.to, statement.statementRange, nodesById, subgraphId)
-      : null;
-    const duplicateId = duplicateFrom ?? duplicateTo;
+    const duplicateNodes: ParsedNodeExpression[] = [];
 
-    if (duplicateId) {
+    for (const node of statement.nodes) {
+      const duplicateId = registerNode(
+        node,
+        statement.statementRange,
+        nodesById,
+        subgraphId
+      );
+      if (duplicateId) {
+        duplicateNodes.push(node);
+      }
+      if (
+        activeSubgraph &&
+        !activeSubgraph.memberIds.includes(node.id)
+      ) {
+        activeSubgraph.memberIds.push(node.id);
+      }
+    }
+
+    if (duplicateNodes.length > 0) {
       compatibility = raiseCompatibility(compatibility, "partial");
-      reasons.push({
-        code: "duplicate_node_declaration",
-        message: `Node ${duplicateId} has more than one explicit declaration.`,
-        level: "partial",
-        range: duplicateFrom
-          ? statement.from.idRange
-          : statement.to?.idRange ?? statement.statementRange
-      });
+      for (const duplicate of duplicateNodes) {
+        reasons.push({
+          code: "duplicate_node_declaration",
+          message: `Node ${duplicate.id} has more than one explicit declaration.`,
+          level: "partial",
+          range: duplicate.idRange
+        });
+      }
       addProtectedSpan(
         protectedSpans,
         source,
@@ -484,34 +556,48 @@ export function parseFlowchart(source: string): FlowchartParseResult {
       );
     }
 
-    if (statement.connector && statement.to) {
+    for (const [index, connector] of statement.connectors.entries()) {
+      const fromNode = statement.nodes[index];
+      const toNode = statement.nodes[index + 1];
+      if (!fromNode || !toNode) {
+        continue;
+      }
       edges.push({
-        fromId: statement.from.id,
-        toId: statement.to.id,
-        kind: statement.connector.kind,
-        stroke: statement.connector.stroke,
-        startMarker: statement.connector.startMarker,
-        endMarker: statement.connector.endMarker,
-        connectorText: statement.connector.connectorText,
-        label: statement.connector.label,
-        labelRange: statement.connector.labelRange,
-        connectorRange: statement.connector.connectorRange,
-        fromRange: statement.from.idRange,
-        toRange: statement.to.idRange,
-        statementRange: statement.statementRange
+        fromId: fromNode.id,
+        toId: toNode.id,
+        kind: connector.kind,
+        stroke: connector.stroke,
+        startMarker: connector.startMarker,
+        endMarker: connector.endMarker,
+        connectorText: connector.connectorText,
+        label: connector.label,
+        labelRange: connector.labelRange,
+        connectorRange: connector.connectorRange,
+        fromRange: fromNode.idRange,
+        toRange: toNode.idRange,
+        fromExpressionRange: fromNode.expressionRange,
+        toExpressionRange: toNode.expressionRange,
+        statementRange: statement.statementRange,
+        chainIndex: index,
+        chainSize: statement.connectors.length
       });
     }
+  }
 
-    if (activeSubgraph) {
-      for (const node of [statement.from, statement.to]) {
-        if (
-          node &&
-          !activeSubgraph.memberIds.includes(node.id)
-        ) {
-          activeSubgraph.memberIds.push(node.id);
-        }
-      }
-    }
+  if (!stopped && frontmatterState === "inside") {
+    compatibility = "invalid";
+    reasons.push({
+      code: "unterminated_frontmatter",
+      message: "The Mermaid YAML frontmatter is missing its closing delimiter.",
+      level: "invalid"
+    });
+    addWholeSourceProtection(
+      protectedSpans,
+      source,
+      ranges,
+      "Unterminated Mermaid YAML frontmatter"
+    );
+    stopped = true;
   }
 
   if (!stopped && !header) {
@@ -547,8 +633,12 @@ export function parseFlowchart(source: string): FlowchartParseResult {
     nodesById,
     edges,
     subgraphs,
+    styles,
+    classReferences,
     trivia,
-    protectedSpans
+    protectedSpans,
+    flowchartCurve,
+    flowchartLayout
   );
 }
 
@@ -636,8 +726,11 @@ function parseSubgraphHeader(
 
   const idRange = title === content && id !== title
     ? null
-    : ranges.create(idStart, idStart + id.length);
-  const titleRange = ranges.create(titleStart, titleStart + title.length);
+    : ranges.create(start + idStart, start + idStart + id.length);
+  const titleRange = ranges.create(
+    start + titleStart,
+    start + titleStart + title.length
+  );
   return {
     id,
     title,
@@ -672,6 +765,184 @@ function parseSubgraphDirection(
     direction: match[1] as FlowchartDirection,
     range: ranges.create(start + offset, start + offset + match[1].length)
   };
+}
+
+type StyleParseResult =
+  | {
+      readonly kind: "success";
+      readonly style: FlowchartStyleStatement;
+    }
+  | {
+      readonly kind: "none";
+    }
+  | {
+      readonly kind: "invalid";
+      readonly message: string;
+    };
+
+function parseStyleStatement(
+  raw: string,
+  start: number,
+  ranges: RangeFactory
+): StyleParseResult {
+  const styleMatch = /^style[ \t]+([A-Za-z0-9_.-]+)[ \t]+(.+)$/.exec(raw);
+  const linkStyleMatch =
+    /^linkStyle[ \t]+(default|[0-9,\t ]+)[ \t]+(.+)$/.exec(raw);
+  const match = styleMatch ?? linkStyleMatch;
+  if (!match) {
+    return { kind: "none" };
+  }
+
+  const propertiesText = match[2].trim();
+  const properties = parseStyleProperties(propertiesText);
+  if (!properties) {
+    return {
+      kind: "invalid",
+      message: "A flowchart style statement must use key:value properties."
+    };
+  }
+
+  const propertyOffset = raw.indexOf(propertiesText, match[1].length);
+  const propertyRange = ranges.create(
+    start + propertyOffset,
+    start + propertyOffset + propertiesText.length
+  );
+  if (styleMatch) {
+    return {
+      kind: "success",
+      style: {
+        targetId: styleMatch[1],
+        targetRange: ranges.create(
+          start + raw.indexOf(styleMatch[1], "style".length),
+          start + raw.indexOf(styleMatch[1], "style".length) + styleMatch[1].length
+        ),
+        edgeIndexes: [],
+        isDefault: false,
+        properties,
+        statementRange: ranges.create(start, start + raw.length),
+        propertyRange
+      }
+    };
+  }
+
+  const linkTarget = linkStyleMatch?.[1]?.trim() ?? "";
+  const isDefault = linkTarget === "default";
+  const edgeIndexes = isDefault
+    ? []
+    : linkTarget
+        .split(",")
+        .map((value) => Number.parseInt(value.trim(), 10))
+        .filter((value) => Number.isInteger(value) && value >= 0);
+  if (!isDefault && edgeIndexes.length === 0) {
+    return {
+      kind: "invalid",
+      message: "A linkStyle statement must target at least one edge index."
+    };
+  }
+  return {
+    kind: "success",
+    style: {
+      targetId: null,
+        targetRange: null,
+      edgeIndexes: Array.from(new Set(edgeIndexes)),
+        isDefault,
+      properties,
+      statementRange: ranges.create(start, start + raw.length),
+      propertyRange
+    }
+  };
+}
+
+function parseClassReferences(
+  raw: string,
+  start: number,
+  ranges: RangeFactory
+): readonly FlowchartClassReference[] | null {
+  const match =
+    /^class[ \t]+([A-Za-z0-9_.,\t ]+)[ \t]+[A-Za-z0-9_-]+[ \t]*;?$/.exec(
+      raw
+    );
+  if (!match) {
+    return null;
+  }
+
+  const idsText = match[1]?.trim() ?? "";
+  const idsStart = raw.indexOf(idsText, "class".length);
+  if (!idsText || idsStart < 0) {
+    return null;
+  }
+
+  const references: FlowchartClassReference[] = [];
+  let cursor = 0;
+  for (const rawId of idsText.split(",")) {
+    const nodeId = rawId.trim();
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.]*$/.test(nodeId)) {
+      return null;
+    }
+    const localStart = idsText.indexOf(nodeId, cursor);
+    if (localStart < 0) {
+      return null;
+    }
+    const absoluteStart = start + idsStart + localStart;
+    references.push({
+      nodeId,
+      idRange: ranges.create(absoluteStart, absoluteStart + nodeId.length),
+      statementRange: ranges.create(start, start + raw.length)
+    });
+    cursor = localStart + nodeId.length;
+  }
+  return references;
+}
+
+function parseStyleProperties(
+  text: string
+): Record<string, string> | null {
+  const properties: Record<string, string> = {};
+  let segmentStart = 0;
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index <= text.length; index += 1) {
+    const character = text.charAt(index);
+    if (index < text.length) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (quote) {
+        if (character === quote) {
+          quote = "";
+        }
+        continue;
+      }
+      if (character === '"' || character === "'") {
+        quote = character;
+        continue;
+      }
+      if (character !== ",") {
+        continue;
+      }
+    }
+    const segment = text.slice(segmentStart, index).trim();
+    segmentStart = index + 1;
+    if (!segment) {
+      continue;
+    }
+    const separator = segment.indexOf(":");
+    if (separator <= 0 || separator >= segment.length - 1) {
+      return null;
+    }
+    const key = segment.slice(0, separator).trim();
+    const value = segment.slice(separator + 1).trim();
+    if (!key || !value) {
+      return null;
+    }
+    properties[key] = value;
+  }
+  return Object.keys(properties).length > 0 ? properties : null;
 }
 
 function parseStatement(
@@ -720,91 +991,56 @@ function parseStatement(
     return fromResult;
   }
 
+  const nodes: ParsedNodeExpression[] = [fromResult.node];
+  const connectors: ConnectorParse[] = [];
   let index = skipWhitespace(text, fromResult.node.nextIndex);
   index = consumeClassSuffix(text, index);
   index = skipWhitespace(text, index);
-  if (index >= text.length) {
-    return {
-      kind: "success",
-      statement: {
-        from: fromResult.node,
-        to: null,
-        connector: null,
-        statementRange
-      }
-    };
-  }
-
-  const trailingKind = classifyTrailingToken(text, index);
-  if (trailingKind) {
-    return parseFailure(
-      trailingKind.kind,
-      trailingKind.code,
-      trailingKind.message,
-      index,
-      text.length
-    );
-  }
-
-  const connectorResult = parseConnector(text, index, contentStart, ranges);
-  if (connectorResult.kind !== "success") {
-    return connectorResult;
-  }
-
-  index = skipWhitespace(text, connectorResult.connector.nextIndex);
-  if (index >= text.length) {
-    return parseFailure(
-      "invalid",
-      "missing_edge_target",
-      "The edge connector is missing a target node.",
-      index,
-      text.length
-    );
-  }
-
-  const toResult = parseNodeExpression(text, index, contentStart, ranges);
-  if (toResult.kind !== "success") {
-    return toResult;
-  }
-
-  index = skipWhitespace(text, toResult.node.nextIndex);
-  index = consumeClassSuffix(text, index);
-  index = skipWhitespace(text, index);
-  if (index < text.length) {
-    if (isSupportedConnectorPrefix(text, index)) {
+  while (index < text.length) {
+    const trailingKind = classifyTrailingToken(text, index);
+    if (trailingKind) {
       return parseFailure(
-        "unsupported",
-        "edge_chain_not_supported",
-        "Edge chains are protected in 0.3.",
+        trailingKind.kind,
+        trailingKind.code,
+        trailingKind.message,
         index,
         text.length
       );
     }
-    const trailing = classifyTrailingToken(text, index);
-    if (trailing) {
+
+    const connectorResult = parseConnector(text, index, contentStart, ranges);
+    if (connectorResult.kind !== "success") {
+      return connectorResult;
+    }
+
+    index = skipWhitespace(text, connectorResult.connector.nextIndex);
+    if (index >= text.length) {
       return parseFailure(
-        trailing.kind,
-        trailing.code,
-        trailing.message,
+        "invalid",
+        "missing_edge_target",
+        "The edge connector is missing a target node.",
         index,
         text.length
       );
     }
-    return parseFailure(
-      "invalid",
-      "unexpected_statement_token",
-      "Unexpected source follows the parsed node or edge.",
-      index,
-      text.length
-    );
+
+    const nextNode = parseNodeExpression(text, index, contentStart, ranges);
+    if (nextNode.kind !== "success") {
+      return nextNode;
+    }
+
+    connectors.push(connectorResult.connector);
+    nodes.push(nextNode.node);
+    index = skipWhitespace(text, nextNode.node.nextIndex);
+    index = consumeClassSuffix(text, index);
+    index = skipWhitespace(text, index);
   }
 
   return {
     kind: "success",
     statement: {
-      from: fromResult.node,
-      to: toResult.node,
-      connector: connectorResult.connector,
+      nodes,
+      connectors,
       statementRange
     }
   };
@@ -844,12 +1080,23 @@ function parseNodeExpression(
   const idRange = ranges.create(baseOffset + start, baseOffset + index);
   const remaining = text.slice(index);
   if (remaining.startsWith("@{") || remaining.startsWith("@")) {
-    return parseFailure(
-      "unsupported",
-      "node_shape_not_supported",
-      "Metadata-backed flowchart nodes are protected in 0.3.",
+    if (!remaining.startsWith("@{")) {
+      return parseFailure(
+        "unsupported",
+        "node_shape_not_supported",
+        "The metadata node syntax is incomplete.",
+        index,
+        text.length
+      );
+    }
+    return parseMetadataNodeExpression(
+      text,
+      start,
       index,
-      text.length
+      id,
+      idRange,
+      baseOffset,
+      ranges
     );
   }
   if (remaining.startsWith("(-")) {
@@ -900,6 +1147,10 @@ function parseNodeExpression(
             baseOffset + labelResult.nextIndex
           ),
           labelRange: labelResult.labelRange,
+          expressionRange: ranges.create(
+            baseOffset + start,
+            baseOffset + labelResult.nextIndex
+          ),
           nextIndex: labelResult.nextIndex
         }
       };
@@ -913,6 +1164,7 @@ function parseNodeExpression(
         idRange,
         shapeRange: null,
         labelRange: null,
+        expressionRange: ranges.create(baseOffset + start, baseOffset + index),
         nextIndex: index
       }
     };
@@ -938,9 +1190,129 @@ function parseNodeExpression(
       idRange,
       shapeRange: ranges.create(baseOffset + index, baseOffset + labelResult.nextIndex),
       labelRange: labelResult.labelRange,
+      expressionRange: ranges.create(
+        baseOffset + start,
+        baseOffset + labelResult.nextIndex
+      ),
       nextIndex: labelResult.nextIndex
     }
   };
+}
+
+function parseMetadataNodeExpression(
+  text: string,
+  start: number,
+  metadataStart: number,
+  id: string,
+  idRange: SourceRange,
+  baseOffset: number,
+  ranges: RangeFactory
+): NodeParseResult {
+  const closeIndex = findMetadataClose(text, metadataStart);
+  if (closeIndex < 0) {
+    return parseFailure(
+      "invalid",
+      "unterminated_node_metadata",
+      "A metadata-backed node is missing its closing brace.",
+      metadataStart,
+      text.length
+    );
+  }
+
+  const bodyStart = metadataStart + 2;
+  const body = text.slice(bodyStart, closeIndex);
+  const shapeMatch =
+    /(?:^|,)\s*shape\s*:\s*([A-Za-z0-9_-]+)/.exec(body);
+  if (!shapeMatch || !isFlowchartNodeShape(shapeMatch[1])) {
+    return parseFailure(
+      "unsupported",
+      "node_shape_not_supported",
+      "The metadata-backed node uses an unsupported Mermaid shape.",
+      metadataStart,
+      closeIndex + 1
+    );
+  }
+
+  const labelMatch =
+    /(?:^|,)\s*label\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,}]*)/.exec(
+      body
+    );
+  if (!labelMatch) {
+    return parseFailure(
+      "unsupported",
+      "node_label_not_supported",
+      "Metadata-backed nodes require an explicit label for safe visual editing.",
+      metadataStart,
+      closeIndex + 1
+    );
+  }
+
+  const rawLabel = labelMatch[1].trim();
+  const labelOffset =
+    bodyStart +
+    labelMatch.index +
+    labelMatch[0].lastIndexOf(labelMatch[1]);
+  const label = normalizeLabel(rawLabel);
+  return {
+    kind: "success",
+    node: {
+      id,
+      shape: shapeMatch[1],
+      label,
+      idRange,
+      shapeRange: ranges.create(
+        baseOffset + metadataStart,
+        baseOffset + closeIndex + 1
+      ),
+      labelRange: ranges.create(
+        baseOffset + labelOffset,
+        baseOffset + labelOffset + labelMatch[1].length
+      ),
+      expressionRange: ranges.create(
+        baseOffset + start,
+        baseOffset + closeIndex + 1
+      ),
+      nextIndex: closeIndex + 1
+    }
+  };
+}
+
+function findMetadataClose(text: string, metadataStart: number): number {
+  let depth = 0;
+  let quote = "";
+  let escaped = false;
+  for (let index = metadataStart; index < text.length; index += 1) {
+    const character = text.charAt(index);
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === "{") {
+      depth += 1;
+      continue;
+    }
+    if (character === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return -1;
 }
 
 function readDelimitedLabel(
@@ -1077,18 +1449,6 @@ function parseConnector(
       ? null
       : findLabeledConnectorSuffix(text, prefixEnd, definition.stroke);
     if (labeled) {
-      if (
-        definition.startMarker !== "none" &&
-        definition.startMarker !== labeled.marker
-      ) {
-        return parseFailure(
-          "invalid",
-          "invalid_connector_markers",
-          "Mermaid requires matching start and end marker types.",
-          start,
-          labeled.end
-        );
-      }
       const labelBounds = trimBounds(text, prefixEnd, labeled.start);
       return {
         kind: "success",
@@ -1121,18 +1481,6 @@ function parseConnector(
     const unlabeled = immediateUnlabeled;
     if (!unlabeled) {
       continue;
-    }
-    if (
-      definition.startMarker !== "none" &&
-      definition.startMarker !== unlabeled.marker
-    ) {
-      return parseFailure(
-        "invalid",
-        "invalid_connector_markers",
-        "Mermaid requires matching start and end marker types.",
-        start,
-        unlabeled.end
-      );
     }
     const pipeStart = skipWhitespace(text, unlabeled.end);
     const pipeLabel = text.charAt(pipeStart) === "|"
@@ -1570,8 +1918,12 @@ function createParseResult(
   nodesById: ReadonlyMap<string, MutableNode>,
   edges: readonly FlowchartEdge[],
   subgraphs: readonly MutableSubgraph[],
+  styles: readonly FlowchartStyleStatement[],
+  classReferences: readonly FlowchartClassReference[],
   trivia: readonly FlowchartTrivia[],
-  protectedSpans: readonly ProtectedSpan[]
+  protectedSpans: readonly ProtectedSpan[],
+  flowchartCurve: FlowchartCurve | null,
+  flowchartLayout: string | null
 ): FlowchartParseResult {
   const ranges = createRangeFactory(source);
   const nodes: FlowchartNode[] = [];
@@ -1612,8 +1964,12 @@ function createParseResult(
       ),
       memberIds: [...subgraph.memberIds]
     })),
+    styles: [...styles],
+    classReferences: [...classReferences],
     trivia,
-    protectedSpans
+    protectedSpans,
+    flowchartCurve,
+    flowchartLayout
   };
 }
 

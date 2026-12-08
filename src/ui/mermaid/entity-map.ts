@@ -221,7 +221,15 @@ export function mapFlowchartSvgEntities(
         );
       }
       usedEdgeIds.add(actual.dataId);
-      const sourceEntityId = `edge:${edge.fromId}->${edge.toId}#${index + 1}`;
+      const globalIndex = parsed.edges.indexOf(edge);
+      if (globalIndex < 0) {
+        return degraded(
+          "edge_index_missing",
+          `Edge ${edge.fromId} -> ${edge.toId} was not present in the parsed edge list.`
+        );
+      }
+      const sourceEntityId =
+        `edge:${edge.fromId}->${edge.toId}#${globalIndex + 1}`;
       const binding = createSvgEntityBinding(
         sourceEntityId,
         "edge",
@@ -358,8 +366,9 @@ function validBounds(bounds: {
     !Number.isFinite(bounds.y) ||
     !Number.isFinite(bounds.width) ||
     !Number.isFinite(bounds.height) ||
-    bounds.width <= 0 ||
-    bounds.height <= 0
+    bounds.width < 0 ||
+    bounds.height < 0 ||
+    (bounds.width === 0 && bounds.height === 0)
   ) {
     return null;
   }

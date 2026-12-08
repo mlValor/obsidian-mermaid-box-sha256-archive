@@ -11,7 +11,7 @@ import {
 } from "obsidian";
 import { getStrings, type LanguageSetting } from "./i18n";
 import { createLivePreviewExtension } from "./src/adapters/obsidian/live-preview";
-import { MERMAID_VERSION } from "./mermaid-runtime";
+import { MERMAID_VERSION } from "./src/adapters/obsidian/mermaid-runtime";
 import { ObsidianHostActions } from "./src/adapters/obsidian/host-actions";
 import { ObsidianVisualEditorSaveService } from "./src/adapters/obsidian/visual-editor-save";
 import { VisualModeModal } from "./src/adapters/obsidian/visual-mode-modal";
@@ -341,8 +341,17 @@ export default class MermaidBoxPlugin extends Plugin {
       }
     });
     this.visualModeModal = modal;
-    modal.open();
-    return { ok: true };
+    try {
+      modal.open();
+      return { ok: true };
+    } catch (error) {
+      modal.forceClose();
+      this.visualModeModal = null;
+      return hostFailure(
+        "unknown",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   }
 
   private closeVisualMode(force = false): void {
@@ -466,6 +475,12 @@ class MermaidBoxSettingTab extends PluginSettingTab {
           .addOption("forest", text.colorThemeForest)
           .addOption("neutral", text.colorThemeNeutral)
           .addOption("base", text.colorThemeBase)
+          .addOption("neo", text.colorThemeNeo)
+          .addOption("neo-dark", text.colorThemeNeoDark)
+          .addOption("redux", text.colorThemeRedux)
+          .addOption("redux-dark", text.colorThemeReduxDark)
+          .addOption("redux-color", text.colorThemeReduxColor)
+          .addOption("redux-dark-color", text.colorThemeReduxDarkColor)
           .setValue(this.plugin.settings.colorTheme)
           .onChange(async (value) => {
             this.plugin.settings.colorTheme = value as DiagramColorTheme;

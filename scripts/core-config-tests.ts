@@ -3,9 +3,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { getStrings, resolveLanguage, strings } from "../src/core/i18n";
 import {
+  DIAGRAM_COLOR_THEMES,
+  MERMAID_OFFICIAL_THEMES,
   createMermaidConfig,
   isDiagramColorTheme,
   parseMermaidSource,
+  renderMermaidSvg,
   type ObsidianPaletteSnapshot
 } from "../src/core/renderer";
 import { DEFAULT_SETTINGS } from "../src/core/settings";
@@ -17,6 +20,7 @@ import {
 } from "../src/ui/export/file-name";
 import { prepareSvgForExport } from "../src/ui/export/svg-export";
 import {
+  calculateFitPageViewport,
   calculateFitWidthViewport,
   calculateMermaidDefaultViewport,
   calculateZoomedViewportState,
@@ -27,7 +31,10 @@ import {
   DiagramViewer,
   type DiagramViewerLabels
 } from "../src/ui/viewer/diagram-viewer";
-import { VisualEditorWorkspace } from "../src/ui/visual-editor/workspace";
+import {
+  canOpenVisualEditor,
+  VisualEditorWorkspace
+} from "../src/ui/visual-editor/workspace";
 import type { HostSnapshot } from "../src/types/host";
 import {
   applySourceEdits,
@@ -36,14 +43,22 @@ import {
   normalizeSourceLineEndings,
   validateSourceRange
 } from "../src/core/visual-editor/source-model";
+import {
+  createMermaidSourceSlice,
+  readMermaidSourceSlice
+} from "../src/core/visual-editor/fenced-source";
 import { parseFlowchart } from "../src/core/visual-editor/flowchart/parser";
+import { FLOWCHART_SHAPE_OPTIONS } from "../src/core/visual-editor/flowchart/shapes";
 import {
   addFlowchartEdge,
   addFlowchartNode,
   addFlowchartNodeToSubgraph,
+  buildConnector,
+  changeFlowchartCurve,
   changeFlowchartDirection,
   changeFlowchartEdgeKind,
   changeFlowchartEdgeStyle,
+  changeFlowchartLayout,
   changeFlowchartNodeShape,
   changeFlowchartSubgraphDirection,
   createFlowchartSubgraph,
@@ -53,9 +68,14 @@ import {
   deleteFlowchartSubgraph,
   editFlowchartEdgeLabel,
   editFlowchartNodeLabel,
+  moveFlowchartNodeToSubgraph,
   removeFlowchartNodeFromSubgraph,
+  renameFlowchartNode,
+  renameFlowchartSubgraphId,
   renameFlowchartSubgraph,
-  reverseFlowchartEdge
+  reverseFlowchartEdge,
+  updateFlowchartEdgeAppearance,
+  updateFlowchartEntityStyle
 } from "../src/core/visual-editor/flowchart/operations";
 import { VisualEditorSession } from "../src/core/visual-editor/session";
 import {
@@ -70,6 +90,7 @@ import {
 } from "../src/core/visual-editor/block-location";
 import { VisualEditorSaveCoordinator } from "../src/core/visual-editor/save";
 import { mapFlowchartSvgEntities } from "../src/ui/mermaid/entity-map";
+import { copyTextToClipboard } from "../src/ui/clipboard";
 import type { SourceEdit, SourceSnapshot } from "../src/types/editor";
 import type { VisualCandidateValidationInput } from "../src/types/visual-validation";
 import type { MermaidBlockLocation } from "../src/types/editor";
@@ -84,6 +105,7 @@ import type {
 
 interface JsdomWindowLike {
   readonly document: Document;
+  readonly navigator: Navigator;
   readonly XMLSerializer: new () => {
     serializeToString(node: Node): string;
   };
@@ -155,6 +177,8 @@ function testValidSettings(): void {
 function testLegacyAndInvalidValues(): void {
   assert.equal(normalizeSettings({ colorTheme: "mermaid" }).colorTheme, "official");
   assert.equal(normalizeSettings({ colorTheme: "unknown" }).colorTheme, "official");
+  assert.equal(normalizeSettings({ colorTheme: "null" }).colorTheme, "official");
+  assert.equal(normalizeSettings({ colorTheme: "neo-dark" }).colorTheme, "neo-dark");
   assert.equal(normalizeSettings({ language: "fr" }).language, "auto");
   assert.equal(
     normalizeSettings({
@@ -187,6 +211,18 @@ function testI18n(): void {
   assert.equal(getStrings("auto", "en-US").renderErrorTitle, "Mermaid render error");
   assert.equal(getStrings("en", "zh-CN").viewerExportPngScaleLabel(2), "Export scale: 2×");
   assert.equal(getStrings("zh", "en-US").viewerExportPngScaleLabel(5), "导出倍率：5×");
+  assert.equal(
+    getStrings("zh", "en-US").visualEditorCurveNames.stepBefore,
+    "阶梯前置(stepBefore)"
+  );
+  assert.equal(
+    getStrings("zh", "en-US").visualEditorStrokeDotted,
+    "虚线(dotted)"
+  );
+  assert.equal(
+    getStrings("zh", "en-US").visualEditorMarkerCircle,
+    "圆点(circle)"
+  );
 }
 
 const palette: ObsidianPaletteSnapshot = {
@@ -252,8 +288,30 @@ function testRendererConfig(): void {
     createMermaidConfig("dark", { dark: true, fontFamily: "Test Sans" }).darkMode,
     true
   );
+  assert.deepEqual(DIAGRAM_COLOR_THEMES, [
+    "obsidian",
+    "official",
+    ...MERMAID_OFFICIAL_THEMES
+  ]);
+  for (const theme of MERMAID_OFFICIAL_THEMES) {
+    const config = createMermaidConfig(theme, {
+      dark: false,
+      fontFamily: "Test Sans"
+    });
+    assert.equal(config.theme, theme);
+    assert.equal(config.flowchart?.theme, theme);
+    assert.equal(isDiagramColorTheme(theme), true);
+    assert.equal(
+      config.darkMode,
+      theme === "dark" ||
+        theme === "neo-dark" ||
+        theme === "redux-dark" ||
+        theme === "redux-dark-color"
+    );
+  }
   assert.equal(isDiagramColorTheme("official"), true);
   assert.equal(isDiagramColorTheme("mermaid"), false);
+  assert.equal(isDiagramColorTheme("null"), false);
 }
 
 async function testHostContract(): Promise<void> {
@@ -273,6 +331,9 @@ async function testHostContract(): Promise<void> {
   assert.deepEqual(host.getSnapshot(), initialSnapshot);
   assert.deepEqual(await host.copyText("flowchart LR\n a --> b"), { ok: true });
   assert.deepEqual(host.copiedTexts, ["flowchart LR\n a --> b"]);
+  const copiedImage = new Blob(["png"], { type: "image/png" });
+  assert.deepEqual(await host.copyImage(copiedImage), { ok: true });
+  assert.deepEqual(host.copiedImages, [copiedImage]);
 
   const download = {
     fileName: "diagram.svg",
@@ -498,6 +559,21 @@ function testViewerLayout(): void {
   assert.equal(empty.state.fitMode, "fit-width");
   assert.equal(empty.state.viewportHeight, 180);
   assert.equal(empty.scaledWidth, 0);
+
+  const fitPage = calculateFitPageViewport(
+    { width: 1000, height: 2000 },
+    800,
+    600,
+    { horizontalPadding: 24, verticalPadding: 24 }
+  );
+  assert.equal(fitPage.state.fitMode, "fit-page");
+  assert.equal(fitPage.state.baseScale, 1);
+  assert.ok(Math.abs(fitPage.state.scale - 552 / 2000) < 0.0001);
+  assert.equal(fitPage.state.viewportWidth, 800);
+  assert.equal(fitPage.state.viewportHeight, 600);
+  assert.equal(fitPage.state.translateY, 24);
+  assert.ok(fitPage.scaledWidth <= 752);
+  assert.ok(fitPage.scaledHeight <= 552);
 }
 
 function testViewerZoom(): void {
@@ -581,6 +657,7 @@ function testViewerChrome(): void {
     assert.ok(labels.includes(text.viewerFitWidthLabel));
     assert.ok(labels.includes(text.viewerOpenSourceLabel));
     assert.ok(labels.includes(text.viewerInteractionEnableLabel));
+    assert.ok(labels.includes(text.viewerExportMmdLabel));
     assert.equal(labels.some((label) => label?.toLowerCase().includes("page")), false);
 
     const visualModeButton = root.querySelector(
@@ -613,6 +690,15 @@ function testViewerChrome(): void {
       interactionButton.querySelector("svg")?.getAttribute("data-icon"),
       "move"
     );
+    const gridButton = root.querySelector(
+      ".mermaid-box-viewer-grid-toggle"
+    );
+    assert.ok(gridButton instanceof HTMLButtonElement);
+    assert.equal(gridButton.getAttribute("aria-pressed"), "false");
+    assert.equal(
+      gridButton.querySelector("svg")?.getAttribute("data-icon"),
+      "grid"
+    );
 
     const zoomControls = root.querySelector(
       ".mermaid-box-viewer-zoom-controls"
@@ -631,7 +717,23 @@ function testViewerChrome(): void {
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"></svg>';
     viewer.refreshLayout();
     assert.equal(interactionButton.disabled, false);
+    assert.equal(gridButton.disabled, false);
     assert.equal(viewport.getAttribute("tabindex"), "0");
+    gridButton.click();
+    assert.equal(gridButton.getAttribute("aria-pressed"), "true");
+    assert.equal(
+      gridButton.getAttribute("aria-label"),
+      text.viewerGridDisableLabel
+    );
+    assert.equal(
+      viewport.classList.contains("mermaid-box-viewer-grid-enabled"),
+      true
+    );
+    gridButton.click();
+    assert.equal(
+      viewport.classList.contains("mermaid-box-viewer-grid-enabled"),
+      false
+    );
 
     const createPointerMouseEvent = (button: number): MouseEvent => {
       const event = document.createEvent("MouseEvent");
@@ -701,9 +803,28 @@ function testViewerChrome(): void {
     assert.equal(viewport.dispatchEvent(middlePointerDown), false);
     assert.equal(
       viewport.classList.contains("is-pointer-down"),
-      false,
-      "middle-button pointerdown must not start canvas panning"
+      true,
+      "middle-button pointerdown must start canvas panning"
     );
+    const middlePointerUp = document.createEvent("MouseEvent");
+    middlePointerUp.initMouseEvent(
+      "pointerup",
+      true,
+      true,
+      window,
+      0,
+      10,
+      10,
+      10,
+      10,
+      false,
+      false,
+      false,
+      false,
+      1,
+      null
+    );
+    viewport.dispatchEvent(middlePointerUp);
 
     const enabledLeftPointerDown = createPointerMouseEvent(0);
     viewport.dispatchEvent(enabledLeftPointerDown);
@@ -781,7 +902,8 @@ function testVisualModeViewerInteraction(): void {
       labels: createTestViewerLabels(text),
       interaction: {
         enabledByDefault: true,
-        showToggle: false
+        showToggle: false,
+        gridEnabledByDefault: true
       }
     });
 
@@ -794,8 +916,14 @@ function testVisualModeViewerInteraction(): void {
     assert.ok(rendered);
     assert.ok(interactionButton instanceof HTMLButtonElement);
 
+    let pointerCaptureCount = 0;
     Object.defineProperties(viewport, {
-      setPointerCapture: { configurable: true, value: () => undefined },
+      setPointerCapture: {
+        configurable: true,
+        value: () => {
+          pointerCaptureCount += 1;
+        }
+      },
       hasPointerCapture: { configurable: true, value: () => false },
       releasePointerCapture: { configurable: true, value: () => undefined }
     });
@@ -805,6 +933,11 @@ function testVisualModeViewerInteraction(): void {
 
     assert.equal(interactionButton.hidden, true);
     assert.equal(viewport.classList.contains("is-gesture-enabled"), true);
+    assert.equal(
+      viewport.classList.contains("mermaid-box-viewer-grid-enabled"),
+      true,
+      "the enlarged Visual Mode viewer must start with the dot grid enabled"
+    );
 
     const wheel = new Event("wheel", { bubbles: true, cancelable: true });
     Object.defineProperties(wheel, {
@@ -834,6 +967,66 @@ function testVisualModeViewerInteraction(): void {
     );
     viewport.dispatchEvent(pointerDown);
     assert.equal(viewport.classList.contains("is-pointer-down"), true);
+    assert.equal(
+      pointerCaptureCount,
+      0,
+      "pointerdown must not capture before a real drag so node clicks remain clickable"
+    );
+
+    const pointerMove = document.createEvent("MouseEvent");
+    pointerMove.initMouseEvent(
+      "pointermove",
+      true,
+      true,
+      window,
+      0,
+      30,
+      30,
+      30,
+      30,
+      false,
+      false,
+      false,
+      false,
+      0,
+      null
+    );
+    viewport.dispatchEvent(pointerMove);
+    assert.equal(viewport.classList.contains("is-dragging"), true);
+    assert.equal(
+      pointerCaptureCount,
+      1,
+      "pointer capture must start only after crossing the drag threshold"
+    );
+
+    const pointerUp = document.createEvent("MouseEvent");
+    pointerUp.initMouseEvent(
+      "pointerup",
+      true,
+      true,
+      window,
+      0,
+      30,
+      30,
+      30,
+      30,
+      false,
+      false,
+      false,
+      false,
+      0,
+      null
+    );
+    viewport.dispatchEvent(pointerUp);
+
+    const preserved = viewer.layoutState;
+    rendered.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160"></svg>';
+    viewer.refreshLayoutPreservingView(preserved);
+    const afterRefresh = viewer.layoutState;
+    assert.equal(afterRefresh.scale, preserved.scale);
+    assert.equal(afterRefresh.translateX, preserved.translateX);
+    assert.equal(afterRefresh.translateY, preserved.translateY);
 
     viewer.destroy();
   } finally {
@@ -853,12 +1046,15 @@ function createTestViewerLabels(
     visualMode: text.viewerVisualModeLabel,
     interactionEnable: text.viewerInteractionEnableLabel,
     interactionDisable: text.viewerInteractionDisableLabel,
+    gridEnable: text.viewerGridEnableLabel,
+    gridDisable: text.viewerGridDisableLabel,
     zoomIn: text.viewerZoomInLabel,
     zoomOut: text.viewerZoomOutLabel,
     fitWidth: text.viewerFitWidthLabel,
     actualSize: text.viewerActualSizeLabel,
     copySource: text.viewerCopySourceLabel,
     exportMenu: text.viewerExportMenuLabel,
+    exportMmd: text.viewerExportMmdLabel,
     exportSvg: text.viewerExportSvgLabel,
     exportPng: text.viewerExportPngLabel,
     exportPngScale: text.viewerExportPngScaleLabel,
@@ -892,6 +1088,16 @@ function createTestEdit(
 }
 
 async function testVisualEditorWorkspace(): Promise<void> {
+  assert.equal(canOpenVisualEditor("flowchart LR\nA --> B --> C"), true);
+  assert.equal(
+    canOpenVisualEditor(
+      "---\nconfig:\n  layout: elk\n---\nflowchart LR\nA --> B"
+    ),
+    true
+  );
+  assert.equal(canOpenVisualEditor("sequenceDiagram\nAlice->>Bob: Hi"), false);
+  assert.equal(canOpenVisualEditor("flowchart LR\nA & B --> C"), false);
+
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     pretendToBeVisual: true,
     url: "https://mermaid.test/"
@@ -900,13 +1106,12 @@ async function testVisualEditorWorkspace(): Promise<void> {
   try {
     const document = dom.window.document;
     const host = document.createElement("div");
-    const title = document.createElement("div");
     const viewerElement = document.createElement("div");
     const viewport = document.createElement("div");
     const rendered = document.createElement("div");
     viewport.append(rendered);
     viewerElement.append(viewport);
-    document.body.append(host, title);
+    document.body.append(host);
 
     const source = "flowchart LR\nA[Start] --> B[End]";
     const svg = document.createElementNS(
@@ -946,12 +1151,53 @@ async function testVisualEditorWorkspace(): Promise<void> {
         })
       });
     }
+    Object.defineProperty(edge, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 50,
+        y: 10,
+        left: 50,
+        top: 10,
+        right: 50,
+        bottom: 50,
+        width: 0,
+        height: 40,
+        toJSON: () => ({})
+      })
+    });
     rendered.append(svg);
 
+    let preservedLayoutCalls = 0;
+    let refreshedLayoutCalls = 0;
+    let gridBackgroundEnabled = false;
     const viewer = {
       element: viewerElement,
       viewport,
       rendered,
+      refreshLayout: () => undefined,
+      layoutState: {
+        scale: 1,
+        baseScale: 1,
+        translateX: 0,
+        translateY: 0,
+        fitMode: "default",
+        viewportWidth: 100,
+        viewportHeight: 100,
+        contentWidth: 100,
+        contentHeight: 100
+      },
+      preserveViewForNextLayout: () => {
+        preservedLayoutCalls += 1;
+      },
+      refreshLayoutPreservingView: () => {
+        refreshedLayoutCalls += 1;
+      },
+      get gridBackgroundEnabled() {
+        return gridBackgroundEnabled;
+      },
+      toggleGridBackground: () => {
+        gridBackgroundEnabled = !gridBackgroundEnabled;
+      },
       setToolbarVisible: () => undefined
     } as unknown as DiagramViewer;
     const labels = getStrings("en", "en-US");
@@ -963,18 +1209,41 @@ async function testVisualEditorWorkspace(): Promise<void> {
       sourceTo: source.length
     };
     const changedSources: string[] = [];
+    const renderedSources: string[] = [];
+    let copiedImages = 0;
+    let exportedMmd = 0;
     const saveRequests: {
       readonly originalSource: string;
       readonly candidateSource: string;
     }[] = [];
     const workspace = new VisualEditorWorkspace({
       hostElement: host,
-      titleElement: title,
       viewer,
       source,
       block,
       labels,
-      renderSource: async () => undefined,
+      autoEnterEdit: true,
+      renderSource: async (nextSource) => {
+        renderedSources.push(nextSource);
+        const edgePaths = svg.querySelector(".edgePaths");
+        assert.ok(edgePaths);
+        const expectedEdgeCount = (nextSource.match(/-->/g) ?? []).length;
+        while (edgePaths.querySelectorAll("path.flowchart-link").length < expectedEdgeCount) {
+          const nextEdge = document.createElementNS(
+            "http://www.w3.org/2000/svg",
+            "path"
+          );
+          nextEdge.classList.add("flowchart-link");
+          nextEdge.setAttribute(
+            "data-id",
+            `L_A_A_${edgePaths.querySelectorAll("path.flowchart-link").length}`
+          );
+          edgePaths.append(nextEdge);
+        }
+        while (edgePaths.querySelectorAll("path.flowchart-link").length > expectedEdgeCount) {
+          edgePaths.lastElementChild?.remove();
+        }
+      },
       saveSource: async (request) => {
         saveRequests.push(request);
         return {
@@ -984,30 +1253,164 @@ async function testVisualEditorWorkspace(): Promise<void> {
           revision: "saved-revision"
         };
       },
-      openSource: () => undefined,
       copyText: async () => true,
+      onCopyImage: () => {
+        copiedImages += 1;
+      },
+      onExportSvg: () => undefined,
+      onExportPng: () => undefined,
+      onExportMmd: () => {
+        exportedMmd += 1;
+      },
+      onResetView: () => undefined,
       onSourceChanged: (nextSource) => changedSources.push(nextSource),
       onSaved: () => undefined
     });
 
-    const editButton = title.querySelector<HTMLButtonElement>(
-      ".mermaid-box-visual-editor-edit-button"
-    );
-    assert.ok(editButton);
-    editButton.click();
     await waitForDomTurn(dom);
     assert.equal(workspace.isEditing, true);
+    const editorGridButton = host.querySelector<HTMLButtonElement>(
+      ".mermaid-box-visual-editor-grid-toggle"
+    );
+    assert.ok(editorGridButton);
+    assert.equal(editorGridButton.getAttribute("aria-pressed"), "false");
+    editorGridButton.click();
+    const activeEditorGridButton = host.querySelector<HTMLButtonElement>(
+      ".mermaid-box-visual-editor-grid-toggle"
+    );
+    assert.ok(activeEditorGridButton);
+    assert.equal(activeEditorGridButton.getAttribute("aria-pressed"), "true");
+    assert.equal(gridBackgroundEnabled, true);
+    const initialEdgeHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--edge"
+    );
+    assert.ok(initialEdgeHit);
+    assert.equal(
+      initialEdgeHit.style.left,
+      "30px",
+      "a zero-width vertical edge hit target must expand around the path"
+    );
+    assert.equal(initialEdgeHit.style.width, "20px");
+    assert.equal(
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>(
+          ".mermaid-box-visual-editor-toolbar-button"
+        )
+      ).some(
+        (button) =>
+          button.textContent?.trim() === labels.visualEditorCreate
+      ),
+      false,
+      "the redundant toolbar Create button must be removed"
+    );
     const nodeHit = host.querySelector<HTMLElement>(
       ".mermaid-box-visual-editor-hit--node"
     );
     assert.ok(nodeHit);
-    nodeHit.dispatchEvent(
+    assert.equal(
+      nodeHit.closest(".mermaid-box-visual-editor-overlay")?.parentElement,
+      rendered
+    );
+    Object.defineProperty(nodeHit, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 10,
+        y: 10,
+        left: 10,
+        top: 10,
+        right: 110,
+        bottom: 50,
+        width: 100,
+        height: 40,
+        toJSON: () => ({})
+      })
+    });
+    const anchor = nodeHit.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-anchor--right"
+    );
+    assert.ok(anchor);
+    const pointerEvent = (
+      type: "pointerdown" | "pointermove" | "pointerup",
+      target: EventTarget,
+      clientX: number,
+      clientY: number
+    ): MouseEvent => {
+      const event = document.createEvent("MouseEvent");
+      event.initMouseEvent(
+        type,
+        true,
+        true,
+        window,
+        0,
+        clientX,
+        clientY,
+        clientX,
+        clientY,
+        false,
+        false,
+        false,
+        false,
+        0,
+        null
+      );
+      target.dispatchEvent(event);
+      return event;
+    };
+    const changedCountBeforeAnchorPress = changedSources.length;
+    pointerEvent("pointerdown", anchor, 20, 20);
+    pointerEvent("pointerup", window, 22, 22);
+    await waitForDomTurn(dom);
+    assert.equal(
+      changedSources.length,
+      changedCountBeforeAnchorPress,
+      "a stationary anchor press must not create an edge"
+    );
+    const changedCountBeforeAnchorDrag = changedSources.length;
+    pointerEvent("pointerdown", anchor, 20, 20);
+    pointerEvent("pointermove", window, 60, 30);
+    pointerEvent("pointerup", window, 60, 30);
+    await waitForDomTurn(dom);
+    assert.equal(
+      changedSources.length,
+      changedCountBeforeAnchorDrag + 1,
+      "dragging a connection back to its source node must create a self-loop"
+    );
+    assert.match(
+      changedSources.at(-1) ?? "",
+      /A\s*-->\s*A/,
+      "the created self-loop must be written as a standard Mermaid edge"
+    );
+    const nodeHitAfterSelfLoop = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(nodeHitAfterSelfLoop);
+    assert.equal(nodeHitAfterSelfLoop.getAttribute("aria-label"), null);
+    const nodeHitLabelId = nodeHitAfterSelfLoop.getAttribute("aria-labelledby");
+    assert.ok(nodeHitLabelId);
+    assert.equal(document.getElementById(nodeHitLabelId)?.textContent, "Node: A");
+    nodeHitAfterSelfLoop.dispatchEvent(
       new dom.window.MouseEvent("click", { bubbles: true })
     );
     assert.equal(
       host.querySelector(".mermaid-box-visual-editor-inspector-title")
         ?.textContent,
       "Node: A"
+    );
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "z",
+        ctrlKey: true
+      })
+    );
+    await waitForCondition(() => changedSources.at(-1) === source, dom);
+    const nodeForMultiSelect = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(nodeForMultiSelect);
+    nodeForMultiSelect.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true })
     );
     const edgeHit = host.querySelector<HTMLElement>(
       ".mermaid-box-visual-editor-hit--edge"
@@ -1042,25 +1445,384 @@ async function testVisualEditorWorkspace(): Promise<void> {
     );
     await waitForDomTurn(dom);
     assert.ok(changedSources.at(-1)?.includes('A["Inline label"]'));
+    assert.equal(renderedSources.at(-1), changedSources.at(-1));
+
+    const undoButton = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        ".mermaid-box-visual-editor-toolbar-button"
+      )
+    ).find((button) => button.getAttribute("aria-label") === labels.visualEditorUndo);
+    assert.ok(undoButton);
+    undoButton.click();
+    await waitForCondition(() => changedSources.at(-1) === source, dom);
+    assert.equal(workspace.isEditing, true);
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      labels.visualEditorGraph,
+      "button actions must clear the current selection"
+    );
+
+    const redoButton = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        ".mermaid-box-visual-editor-toolbar-button"
+      )
+    ).find((button) => button.getAttribute("aria-label") === labels.visualEditorRedo);
+    assert.ok(redoButton);
+    redoButton.click();
+    await waitForCondition(
+      () => changedSources.at(-1)?.includes('A["Inline label"]') === true,
+      dom
+    );
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "z",
+        ctrlKey: true
+      })
+    );
+    await waitForCondition(() => changedSources.at(-1) === source, dom);
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "z",
+        ctrlKey: true,
+        shiftKey: true
+      })
+    );
+    await waitForCondition(
+      () => changedSources.at(-1)?.includes('A["Inline label"]') === true,
+      dom
+    );
+
+    const editAgainHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(editAgainHit);
+    editAgainHit.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true })
+    );
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      "Node: A"
+    );
+
+    const sourceButton = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        ".mermaid-box-visual-editor-toolbar-button"
+      )
+    ).find(
+      (button) =>
+        button.textContent === labels.visualEditorSourceToggle
+    );
+    assert.ok(sourceButton);
+    sourceButton.click();
+    await waitForDomTurn(dom);
+    assert.equal(
+      host.querySelector<HTMLElement>(".mermaid-box-visual-editor-source")
+        ?.hidden,
+      false
+    );
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      labels.visualEditorGraph,
+      "source toggle must not leave the prior entity selected"
+    );
+    const curveField = Array.from(
+      host.querySelectorAll<HTMLLabelElement>(
+        ".mermaid-box-visual-editor-field"
+      )
+    ).find(
+      (field) =>
+        field.querySelector("span")?.textContent === labels.visualEditorCurve
+    );
+    assert.ok(curveField);
+    assert.equal(curveField.querySelectorAll("option").length, 14);
+    assert.equal(
+      curveField.querySelector<HTMLSelectElement>("select")?.disabled,
+      true,
+      "curve must be disabled because Mermaid 12.4 defaults to ELK"
+    );
+    const layoutField = Array.from(
+      host.querySelectorAll<HTMLLabelElement>(
+        ".mermaid-box-visual-editor-field"
+      )
+    ).find(
+      (field) =>
+        field.querySelector("span")?.textContent === labels.visualEditorLayout
+    );
+    assert.ok(layoutField);
+    assert.equal(layoutField.querySelectorAll("option").length, 2);
+    assert.equal(
+      layoutField.querySelector<HTMLSelectElement>("select")?.value,
+      "elk"
+    );
+    assert.equal(
+      preservedLayoutCalls > 0 && refreshedLayoutCalls > 0,
+      true,
+      "source toggle must preserve the current viewer camera"
+    );
+    const leftResizeHandle = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-resize-handle--left"
+    );
+    assert.ok(leftResizeHandle);
+    pointerEvent("pointerdown", leftResizeHandle, 20, 20);
+    pointerEvent("pointermove", window, 60, 20);
+    pointerEvent("pointerup", window, 60, 20);
+    assert.notEqual(
+      host.querySelector<HTMLElement>(".mermaid-box-visual-editor-workspace")
+        ?.style.getPropertyValue("--mermaid-box-left-panel-width"),
+      ""
+    );
+    assert.equal(
+      host.querySelectorAll(".mermaid-box-visual-editor-shape-button").length,
+      FLOWCHART_SHAPE_OPTIONS.length + 1,
+      "the left shape library must expose every editable shape plus grouping"
+    );
+    assert.equal(
+      host.querySelectorAll(".mermaid-box-visual-editor-preset-dropdown").length,
+      3,
+      "edge presets must use three compact dropdowns"
+    );
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-preset-group"),
+      null,
+      "edge presets must not render as one flat group"
+    );
+    for (const shapeButton of Array.from(
+      host.querySelectorAll(".mermaid-box-visual-editor-shape-button")
+    )) {
+      assert.ok(
+        shapeButton.querySelector(
+          "svg path, svg rect, svg circle, svg ellipse, svg polygon, svg line"
+        ),
+        "every shape library glyph must contain visible SVG geometry"
+      );
+    }
+
+    const currentSourceButton = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        ".mermaid-box-visual-editor-toolbar-button"
+      )
+    ).find(
+      (button) =>
+        button.textContent === labels.visualEditorSourceToggle
+    );
+    assert.ok(currentSourceButton);
+    currentSourceButton.click();
+    await waitForDomTurn(dom);
+
+    viewport.dispatchEvent(
+      new dom.window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20
+      })
+    );
+    await waitForDomTurn(dom);
+    const contextMenu = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-context-menu"
+    );
+    assert.ok(
+      contextMenu,
+      "blank canvas right click must open the context menu"
+    );
+    const contextSections = Array.from(
+      contextMenu.querySelectorAll(
+        ".mermaid-box-visual-editor-context-menu-section"
+      )
+    ).map((element) => element.textContent);
+    assert.deepEqual(contextSections, [
+      labels.visualEditorCopyMenu,
+      labels.visualEditorDownloadMenu,
+      labels.visualEditorCreate
+    ]);
+    const copyImageButton = contextMenu.querySelector<HTMLButtonElement>(
+      `[aria-label="${labels.visualEditorCopyImage}"]`
+    );
+    assert.ok(copyImageButton);
+    copyImageButton.click();
+    assert.equal(copiedImages, 1);
+
+    viewport.dispatchEvent(
+      new dom.window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20
+      })
+    );
+    await waitForDomTurn(dom);
+    const mmdButton = host.querySelector<HTMLButtonElement>(
+      `.mermaid-box-visual-editor-context-menu [aria-label="${labels.viewerExportMmdLabel}"]`
+    );
+    assert.ok(mmdButton);
+    mmdButton.click();
+    assert.equal(exportedMmd, 1);
+
+    viewport.dispatchEvent(
+      new dom.window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20
+      })
+    );
+    await waitForDomTurn(dom);
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "Escape"
+      })
+    );
+    await waitForDomTurn(dom);
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-context-menu"),
+      null
+    );
+    editAgainHit.dispatchEvent(
+      new dom.window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20
+      })
+    );
+    await waitForDomTurn(dom);
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-context-menu"),
+      null,
+      "right clicking an entity must not open the blank-canvas menu"
+    );
 
     const saveButton = host.querySelector<HTMLButtonElement>(
-      ".mermaid-box-visual-editor-save"
+      ".mermaid-box-visual-editor-toolbar-button.mermaid-box-visual-editor-save"
     );
     assert.ok(saveButton);
     saveButton.click();
-    await waitForCondition(() => saveRequests.length === 1, dom);
-    await waitForCondition(() => !workspace.isEditing, dom);
+    await waitForCondition(
+      () => saveRequests.length === 1 && !workspace.isDirty,
+      dom
+    );
+    assert.equal(workspace.isEditing, true);
     assert.equal(
       saveRequests[0]?.candidateSource,
-      changedSources.at(-1)
+      renderedSources.at(-1)
     );
     assert.equal(
       host.querySelector<HTMLElement>(".mermaid-box-visual-editor-toolbar")
         ?.hidden,
-      true
+      false
     );
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      labels.visualEditorGraph
+    );
+
+    const deleteTarget = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--node"
+    );
+    assert.ok(deleteTarget);
+    deleteTarget.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true })
+    );
+    const sourceBeforeKeyboardDelete = changedSources.at(-1);
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "Delete"
+      })
+    );
+    await waitForCondition(
+      () => changedSources.at(-1) !== sourceBeforeKeyboardDelete,
+      dom
+    );
+    document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "z",
+        ctrlKey: true
+      })
+    );
+    await waitForCondition(
+      () => changedSources.at(-1) === sourceBeforeKeyboardDelete,
+      dom
+    );
+
+    let allowCloseCount = 0;
+    assert.equal(
+      workspace.requestHostClose(() => {
+        allowCloseCount += 1;
+      }),
+      false,
+      "closing the modal must not wait for a save/discard dialog"
+    );
+    assert.equal(allowCloseCount, 0);
     workspace.destroy();
     assert.equal(host.childElementCount, 0);
+
+    const fallbackHost = document.createElement("div");
+    const fallbackViewerElement = document.createElement("div");
+    const fallbackViewport = document.createElement("div");
+    const fallbackRendered = document.createElement("div");
+    fallbackViewport.append(fallbackRendered);
+    fallbackViewerElement.append(fallbackViewport);
+    document.body.append(fallbackHost);
+    const fallbackViewer = {
+      element: fallbackViewerElement,
+      viewport: fallbackViewport,
+      rendered: fallbackRendered,
+      refreshLayout: () => undefined,
+      layoutState: {
+        scale: 1,
+        baseScale: 1,
+        translateX: 0,
+        translateY: 0,
+        fitMode: "default",
+        viewportWidth: 100,
+        viewportHeight: 100,
+        contentWidth: 100,
+        contentHeight: 100
+      },
+      preserveViewForNextLayout: () => undefined,
+      refreshLayoutPreservingView: () => undefined,
+      setToolbarVisible: () => undefined
+    } as unknown as DiagramViewer;
+    const fallbackWorkspace = new VisualEditorWorkspace({
+      hostElement: fallbackHost,
+      viewer: fallbackViewer,
+      source: "sequenceDiagram\nAlice->>Bob: Hi",
+      block,
+      labels,
+      autoEnterEdit: true,
+      renderSource: async () => undefined,
+      saveSource: async () => ({
+        ok: false,
+        code: "cancelled",
+        message: "not used",
+        draftSource: ""
+      }),
+      copyText: async () => true,
+      onSourceChanged: () => undefined,
+      onSaved: () => undefined
+    });
+    await waitForDomTurn(dom);
+    assert.equal(fallbackWorkspace.isEditing, false);
+    assert.equal(
+      fallbackHost.querySelector<HTMLElement>(
+        ".mermaid-box-visual-editor-status"
+      )?.textContent,
+      ""
+    );
+    fallbackWorkspace.destroy();
   } finally {
     restoreGlobals();
     dom.window.close();
@@ -1089,6 +1851,29 @@ async function waitForCondition(
 }
 
 function testSourceModel(): void {
+  const lfRaw = "flowchart LR\nA --> B\n";
+  const lfSlice = createMermaidSourceSlice(lfRaw, 100, 100 + lfRaw.length);
+  assert.equal(lfSlice.text, "flowchart LR\nA --> B");
+  assert.equal(lfSlice.sourceTo, 100 + lfRaw.length - 1);
+  assert.equal(
+    createSourceSnapshot({
+      filePath: "notes/fenced-source.md",
+      text: lfSlice.text,
+      blockFrom: 90,
+      blockTo: 100 + lfRaw.length,
+      sourceFrom: lfSlice.sourceFrom,
+      sourceTo: lfSlice.sourceTo
+    }).text,
+    lfSlice.text
+  );
+  const crlfRaw = "flowchart LR\r\nA --> B\r\n";
+  const crlfSlice = readMermaidSourceSlice(crlfRaw, 0, crlfRaw.length);
+  assert.equal(crlfSlice.text, "flowchart LR\r\nA --> B");
+  assert.equal(
+    crlfSlice.sourceTo - crlfSlice.sourceFrom,
+    crlfSlice.text.length
+  );
+
   const unicodeSource = 'flowchart LR\n A["中文😀"] --> B';
   const unicode = createTestSnapshot(unicodeSource);
   assert.equal(unicode.eol, "\n");
@@ -1691,7 +2476,10 @@ export default async function runTests(): Promise<void> {
   testViewerZoom();
   testViewerChrome();
   testVisualModeViewerInteraction();
+  await testClipboardCopy();
   await testVisualEditorWorkspace();
+  await testWorkspaceLateEntityRefresh();
+  await testWorkspaceGroupMembershipDrag();
   testSourceModel();
   testMermaidBlockLocation();
   testFlowchartParser();
@@ -1708,6 +2496,329 @@ export default async function runTests(): Promise<void> {
   testExportHelpers();
   await testHostContract();
   console.log("PASS core, host, and viewer tests");
+}
+
+async function testClipboardCopy(): Promise<void> {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+    url: "https://mermaid.test/"
+  });
+  const restoreGlobals = installMermaidDomGlobals(dom);
+  try {
+    let copied = "";
+    Object.defineProperty(dom.window.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied = text;
+        }
+      }
+    });
+    assert.equal(await copyTextToClipboard("flowchart LR\nA --> B"), true);
+    assert.equal(copied, "flowchart LR\nA --> B");
+  } finally {
+    restoreGlobals();
+    dom.window.close();
+  }
+}
+
+async function testWorkspaceLateEntityRefresh(): Promise<void> {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+    url: "https://mermaid.test/"
+  });
+  const restoreGlobals = installMermaidDomGlobals(dom);
+  try {
+    const document = dom.window.document;
+    const host = document.createElement("div");
+    const viewerElement = document.createElement("div");
+    const viewport = document.createElement("div");
+    const rendered = document.createElement("div");
+    viewport.append(rendered);
+    viewerElement.append(viewport);
+    document.body.append(host);
+    const viewer = {
+      element: viewerElement,
+      viewport,
+      rendered,
+      refreshLayout: () => undefined,
+      layoutState: {
+        scale: 1,
+        baseScale: 1,
+        translateX: 0,
+        translateY: 0,
+        fitMode: "default",
+        viewportWidth: 100,
+        viewportHeight: 100,
+        contentWidth: 100,
+        contentHeight: 100
+      },
+      preserveViewForNextLayout: () => undefined,
+      refreshLayoutPreservingView: () => undefined,
+      setToolbarVisible: () => undefined
+    } as unknown as DiagramViewer;
+    const source = "flowchart LR\nA[Start] --> B[End]";
+    const labels = getStrings("en", "en-US");
+    const workspace = new VisualEditorWorkspace({
+      hostElement: host,
+      viewer,
+      source,
+      block: {
+        filePath: "notes/late-refresh.md",
+        blockFrom: 0,
+        blockTo: source.length,
+        sourceFrom: 0,
+        sourceTo: source.length
+      },
+      labels,
+      autoEnterEdit: true,
+      renderSource: async () => undefined,
+      saveSource: async () => ({
+        ok: false,
+        code: "cancelled",
+        message: "not used",
+        draftSource: ""
+      }),
+      copyText: async () => true,
+      onSourceChanged: () => undefined,
+      onSaved: () => undefined
+    });
+    await waitForDomTurn(dom);
+    assert.equal(workspace.isEditing, true);
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-overlay"),
+      null,
+      "an overlay must wait for an actual rendered SVG"
+    );
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = `
+      <g class="nodes">
+        <g class="node" id="late-flowchart-A-0"><g class="label">Start</g></g>
+        <g class="node" id="late-flowchart-B-1"><g class="label">End</g></g>
+      </g>
+      <g class="edgePaths">
+        <path class="flowchart-link" data-id="L_A_B_0"></path>
+      </g>
+    `;
+    rendered.append(svg);
+    workspace.refreshRenderedEntities();
+    await waitForDomTurn(dom);
+    assert.ok(host.querySelector(".mermaid-box-visual-editor-overlay"));
+    assert.equal(
+      host.querySelectorAll(".mermaid-box-visual-editor-hit--node").length,
+      2
+    );
+    assert.equal(
+      host.querySelectorAll(".mermaid-box-visual-editor-hit--edge").length,
+      1
+    );
+    workspace.destroy();
+  } finally {
+    restoreGlobals();
+    dom.window.close();
+  }
+}
+
+async function testWorkspaceGroupMembershipDrag(): Promise<void> {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+    url: "https://mermaid.test/"
+  });
+  const restoreGlobals = installMermaidDomGlobals(dom);
+  try {
+    const document = dom.window.document;
+    const host = document.createElement("div");
+    const viewerElement = document.createElement("div");
+    const viewport = document.createElement("div");
+    const rendered = document.createElement("div");
+    viewport.append(rendered);
+    viewerElement.append(viewport);
+    document.body.append(host);
+    const viewer = {
+      element: viewerElement,
+      viewport,
+      rendered,
+      refreshLayout: () => undefined,
+      layoutState: {
+        scale: 1,
+        baseScale: 1,
+        translateX: 0,
+        translateY: 0,
+        fitMode: "default",
+        viewportWidth: 100,
+        viewportHeight: 100,
+        contentWidth: 100,
+        contentHeight: 100
+      },
+      preserveViewForNextLayout: () => undefined,
+      refreshLayoutPreservingView: () => undefined,
+      setToolbarVisible: () => undefined
+    } as unknown as DiagramViewer;
+    const source = [
+      "flowchart LR",
+      "subgraph one[One]",
+      "A[Start]",
+      "end",
+      "B[End]"
+    ].join("\n");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = `
+      <g class="cluster"><g class="cluster-label">One</g></g>
+      <g class="nodes">
+        <g class="node" id="group-flowchart-A-0"><g class="label">Start</g></g>
+        <g class="node" id="group-flowchart-B-1"><g class="label">End</g></g>
+      </g>
+    `;
+    const cluster = svg.querySelector(".cluster");
+    const nodeB = svg.querySelector("#group-flowchart-B-1");
+    assert.ok(cluster && nodeB);
+    Object.defineProperty(cluster, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 200,
+        y: 10,
+        left: 200,
+        top: 10,
+        right: 320,
+        bottom: 90,
+        width: 120,
+        height: 80,
+        toJSON: () => ({})
+      })
+    });
+    Object.defineProperty(nodeB, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 10,
+        y: 10,
+        left: 10,
+        top: 10,
+        right: 90,
+        bottom: 50,
+        width: 80,
+        height: 40,
+        toJSON: () => ({})
+      })
+    });
+    rendered.append(svg);
+    const labels = getStrings("en", "en-US");
+    const changedSources: string[] = [];
+    const workspace = new VisualEditorWorkspace({
+      hostElement: host,
+      viewer,
+      source,
+      block: {
+        filePath: "notes/group-drag.md",
+        blockFrom: 0,
+        blockTo: source.length,
+        sourceFrom: 0,
+        sourceTo: source.length
+      },
+      labels,
+      autoEnterEdit: true,
+      renderSource: async (nextSource) => {
+        changedSources.push(nextSource);
+      },
+      saveSource: async () => ({
+        ok: false,
+        code: "cancelled",
+        message: "not used",
+        draftSource: ""
+      }),
+      copyText: async () => true,
+      onSourceChanged: (nextSource) => changedSources.push(nextSource),
+      onSaved: () => undefined
+    });
+    await waitForDomTurn(dom);
+    const nodeHits = Array.from(
+      host.querySelectorAll<HTMLElement>(
+        ".mermaid-box-visual-editor-hit--node"
+      )
+    );
+    const targetNodeHit = nodeHits.find((hit) =>
+      hit.getAttribute("aria-labelledby") &&
+      document.getElementById(
+        hit.getAttribute("aria-labelledby") ?? ""
+      )?.textContent?.includes("B")
+    );
+    assert.ok(targetNodeHit);
+    const membershipHandle = targetNodeHit.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-membership-handle"
+    );
+    assert.ok(membershipHandle);
+    const groupHit = host.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-hit--group"
+    );
+    assert.ok(groupHit);
+    groupHit.click();
+    assert.equal(
+      host.querySelector(".mermaid-box-visual-editor-inspector-title")
+        ?.textContent,
+      "Group: one"
+    );
+    Object.defineProperty(groupHit, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        x: 200,
+        y: 10,
+        left: 200,
+        top: 10,
+        right: 320,
+        bottom: 90,
+        width: 120,
+        height: 80,
+        toJSON: () => ({})
+      })
+    });
+    const pointer = (
+      type: "pointerdown" | "pointermove" | "pointerup",
+      target: EventTarget,
+      clientX: number,
+      clientY: number
+    ): void => {
+      const event = new dom.window.MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX,
+        clientY
+      });
+      target.dispatchEvent(event);
+    };
+    pointer("pointerdown", membershipHandle, 40, 30);
+    pointer("pointermove", window, 240, 50);
+    const membershipGhost = document.querySelector<HTMLElement>(
+      ".mermaid-box-visual-editor-membership-ghost.is-visible"
+    );
+    assert.ok(membershipGhost);
+    assert.equal(
+      document.body.classList.contains("mermaid-box-membership-dragging"),
+      true
+    );
+    pointer("pointerup", window, 240, 50);
+    assert.equal(
+      document.querySelector(".mermaid-box-visual-editor-membership-ghost"),
+      null
+    );
+    assert.equal(
+      document.body.classList.contains("mermaid-box-membership-dragging"),
+      false
+    );
+    await waitForCondition(
+      () => changedSources.some((value) => value.includes("B[End]")),
+      dom
+    );
+    const updated = parseFlowchart(changedSources.at(-1) ?? "");
+    assert.equal(
+      updated.nodes.find((node) => node.id === "B")?.subgraphId,
+      "one"
+    );
+    workspace.destroy();
+  } finally {
+    restoreGlobals();
+    dom.window.close();
+  }
 }
 function testFlowchartParser(): void {
   const simpleSource =
@@ -1762,6 +2873,115 @@ function testFlowchartParser(): void {
   assert.equal(
     crlfSource.slice(crlf.edges[0]?.statementRange.start, crlf.edges[0]?.statementRange.end),
     "A[\"中文 😀\"] --> B"
+  );
+
+  const chainSource = [
+    "flowchart LR",
+    "A --> B -->|Next| C",
+    "C -.-> D ==> E"
+  ].join("\n");
+  const chain = parseFlowchart(chainSource);
+  assert.equal(chain.compatibility, "full", JSON.stringify(chain.reasons));
+  assert.equal(chain.nodes.length, 5);
+  assert.equal(chain.edges.length, 4);
+  assert.deepEqual(
+    chain.edges.map((edge) => [edge.fromId, edge.toId, edge.label]),
+    [
+      ["A", "B", ""],
+      ["B", "C", "Next"],
+      ["C", "D", ""],
+      ["D", "E", ""]
+    ]
+  );
+  assert.deepEqual(
+    chain.edges.map((edge) => [edge.chainIndex, edge.chainSize]),
+    [
+      [0, 2],
+      [1, 2],
+      [0, 2],
+      [1, 2]
+    ]
+  );
+  assert.equal(
+    chainSource.slice(
+      chain.edges[1]?.fromExpressionRange.start,
+      chain.edges[1]?.fromExpressionRange.end
+    ),
+    "B"
+  );
+  assert.equal(
+    chainSource.slice(
+      chain.edges[1]?.toExpressionRange.start,
+      chain.edges[1]?.toExpressionRange.end
+    ),
+    "C"
+  );
+
+  const groupedChainSource = [
+    "flowchart TB",
+    'subgraph ingress["入口与校验"]',
+    '  request["用户请求"]',
+    '  gateway["API Gateway"]',
+    '  auth{"身份有效?"}',
+    '  reject["返回 401"]',
+    "end",
+    'subgraph processing["异步处理"]',
+    '  quota{"配额充足?"}',
+    '  queue[("任务队列")]',
+    '  worker["Worker Pool"]',
+    "end",
+    "request --> gateway --> auth",
+    "auth -- 否 --> reject",
+    "auth -- 是 --> quota",
+    "quota -- 是 --> queue",
+    "queue --> worker"
+  ].join("\n");
+  const groupedChain = parseFlowchart(groupedChainSource);
+  assert.equal(
+    groupedChain.compatibility,
+    "full",
+    JSON.stringify(groupedChain.reasons)
+  );
+  assert.equal(groupedChain.subgraphs.length, 2);
+  assert.equal(groupedChain.nodes.length, 7);
+  assert.equal(groupedChain.edges.length, 6);
+  assert.deepEqual(
+    groupedChain.edges
+      .slice(0, 2)
+      .map((edge) => [edge.fromId, edge.toId, edge.chainIndex]),
+    [
+      ["request", "gateway", 0],
+      ["gateway", "auth", 1]
+    ]
+  );
+
+  const configSource = [
+    "---",
+    "config:",
+    "  layout: elk",
+    "  flowchart:",
+    "    curve: rounded",
+    "---",
+    "flowchart TB",
+    "  A[Start] --> B[End]"
+  ].join("\n");
+  const configured = parseFlowchart(configSource);
+  assert.equal(
+    configured.compatibility,
+    "full",
+    JSON.stringify(configured.reasons)
+  );
+  assert.equal(configured.header?.direction, "TB");
+  assert.equal(configured.edges.length, 1);
+  assert.equal(configured.flowchartCurve, "rounded");
+  assert.equal(configured.flowchartLayout, "elk");
+  assert.equal(
+    configured.protectedSpans.some((span) =>
+      configSource
+        .slice(span.range.start, span.range.end)
+        .includes("layout: elk")
+    ),
+    false
   );
 }
 
@@ -1823,12 +3043,12 @@ function testFlowchartParserFallbacks(): void {
   assert.equal(partial.compatibility, "partial");
   const reasonCodes = new Set(partial.reasons.map((reason) => reason.code));
   for (const expectedCode of [
-    "edge_chain_not_supported",
     "node_group_not_supported",
     "duplicate_node_declaration"
   ]) {
     assert.ok(reasonCodes.has(expectedCode), expectedCode);
   }
+  assert.equal(reasonCodes.has("edge_chain_not_supported"), false);
   assert.equal(partial.nodes.some((node) => node.id === "A"), true);
   assert.equal(partial.nodes.some((node) => node.id === "B"), true);
   assert.equal(partial.nodes.some((node) => node.id === "C"), true);
@@ -1837,7 +3057,14 @@ function testFlowchartParserFallbacks(): void {
     partialSource.slice(span.range.start, span.range.end)
   );
   assert.ok(protectedText.includes("classDef hot fill:#f00"));
-  assert.ok(protectedText.includes("D --> E --> F"));
+  assert.equal(protectedText.includes("D --> E --> F"), false);
+  assert.equal(
+    partial.edges.some(
+      (edge) =>
+        edge.fromId === "D" && edge.toId === "E" && edge.chainIndex === 0
+    ),
+    true
+  );
 
   const preview = parseFlowchart("sequenceDiagram\nAlice->>Bob: Hi");
   assert.equal(preview.compatibility, "preview");
@@ -1883,9 +3110,13 @@ function testFlowchartParserFallbacks(): void {
   );
 
   const lineChain = parseFlowchart("flowchart LR\nA --- B --> C");
-  assert.equal(lineChain.compatibility, "partial");
-  assert.ok(
-    lineChain.reasons.some((reason) => reason.code === "edge_chain_not_supported")
+  assert.equal(lineChain.compatibility, "full");
+  assert.deepEqual(
+    lineChain.edges.map((edge) => [edge.kind, edge.chainIndex, edge.chainSize]),
+    [
+      ["line", 0, 2],
+      ["arrow", 1, 2]
+    ]
   );
 
   const leadingComment = parseFlowchart("%% leading comment\nflowchart LR\nA --> B");
@@ -1956,6 +3187,41 @@ function testExtendedFlowchartGrammarAndOperations(): void {
     }
   }
 
+  const allShapeSource = [
+    "flowchart LR",
+    ...FLOWCHART_SHAPE_OPTIONS.map(
+      (shape, index) =>
+        `S${index}@{ shape: ${shape}, label: "${shape}" }`
+    )
+  ].join("\n");
+  const allShapes = parseFlowchart(allShapeSource);
+  assert.equal(
+    allShapes.compatibility,
+    "full",
+    JSON.stringify(allShapes.reasons)
+  );
+  assert.deepEqual(
+    allShapes.nodes.map((node) => node.shape),
+    FLOWCHART_SHAPE_OPTIONS
+  );
+  for (const shape of FLOWCHART_SHAPE_OPTIONS) {
+    const operation = changeFlowchartNodeShape(allShapes, "S0", shape);
+    assert.equal(operation.ok, true, `S0 -> ${shape}`);
+    if (operation.ok) {
+      const edited = applyFlowchartOperationPlan(allShapes, operation.edits);
+      const reparsed = parseFlowchart(edited);
+      assert.equal(
+        reparsed.compatibility,
+        "full",
+        `reparse ${shape}: ${JSON.stringify(reparsed.reasons)}`
+      );
+      assert.equal(
+        reparsed.nodes.find((node) => node.id === "S0")?.shape,
+        shape
+      );
+    }
+  }
+
   const connectors = parseFlowchart(
     [
       "flowchart LR",
@@ -2020,6 +3286,43 @@ function testExtendedFlowchartGrammarAndOperations(): void {
     assert.equal(parseFlowchart(edited).compatibility, "full");
   }
 
+  const nodeStyle = updateFlowchartEntityStyle(shapeParsed, "A", {
+    fill: "#ffeedd",
+    stroke: "#334455",
+    "stroke-width": "3px"
+  });
+  assert.equal(nodeStyle.ok, true);
+  if (nodeStyle.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, nodeStyle.edits);
+    assert.match(
+      edited,
+      /style A fill:#ffeedd,stroke:#334455,stroke-width:3px/
+    );
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.deepEqual(reparsed.styles[0]?.properties, {
+      fill: "#ffeedd",
+      stroke: "#334455",
+      "stroke-width": "3px"
+    });
+  }
+
+  const edgeAppearance = updateFlowchartEdgeAppearance(shapeParsed, 0, {
+    stroke: "#cc3300",
+    "stroke-width": "4px"
+  });
+  assert.equal(edgeAppearance.ok, true);
+  if (edgeAppearance.ok) {
+    const edited = applyFlowchartOperationPlan(
+      shapeParsed,
+      edgeAppearance.edits
+    );
+    assert.match(edited, /linkStyle 0 stroke:#cc3300,stroke-width:4px/);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.deepEqual(reparsed.styles[0]?.edgeIndexes, [0]);
+  }
+
   const directionChange = changeFlowchartDirection(shapeParsed, "RL");
   assert.equal(directionChange.ok, true);
   if (directionChange.ok) {
@@ -2042,6 +3345,147 @@ function testExtendedFlowchartGrammarAndOperations(): void {
     assert.equal(reparsed.compatibility, "full");
     assert.equal(reparsed.edges[0]?.startMarker, "circle");
     assert.equal(reparsed.edges[0]?.endMarker, "circle");
+  }
+
+  const independentMarkers = changeFlowchartEdgeStyle(shapeParsed, 0, {
+    stroke: "dotted",
+    startMarker: "arrow",
+    endMarker: "circle"
+  });
+  assert.equal(independentMarkers.ok, false);
+  if (!independentMarkers.ok) {
+    assert.equal(independentMarkers.code, "invalid_connector");
+  }
+
+  const pairedMarkers = changeFlowchartEdgeStyle(shapeParsed, 0, {
+    stroke: "dotted",
+    startMarker: "circle",
+    endMarker: "circle"
+  });
+  assert.equal(pairedMarkers.ok, true);
+  if (pairedMarkers.ok) {
+    const edited = applyFlowchartOperationPlan(
+      shapeParsed,
+      pairedMarkers.edits
+    );
+    assert.match(edited, /A\[Start\] o-\.-o B\[End\]/);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.equal(reparsed.edges[0]?.startMarker, "circle");
+    assert.equal(reparsed.edges[0]?.endMarker, "circle");
+  }
+
+  for (const stroke of ["normal", "dotted", "thick"] as const) {
+    for (const startMarker of ["none", "arrow", "circle", "cross"] as const) {
+      for (const endMarker of ["none", "arrow", "circle", "cross"] as const) {
+        const connector = buildConnector({
+          stroke,
+          startMarker,
+          endMarker
+        });
+        const parsedConnector = parseFlowchart(
+          `flowchart LR\nA ${connector} B`
+        );
+        assert.equal(
+          parsedConnector.compatibility,
+          "full",
+          `${stroke}/${startMarker}/${endMarker}: ${connector}`
+        );
+        assert.equal(parsedConnector.edges[0]?.stroke, stroke);
+        assert.equal(parsedConnector.edges[0]?.startMarker, startMarker);
+        assert.equal(parsedConnector.edges[0]?.endMarker, endMarker);
+      }
+    }
+  }
+  assert.equal(
+    buildConnector({
+      stroke: "dotted",
+      startMarker: "none",
+      endMarker: "arrow"
+    }),
+    "-.->"
+  );
+
+  const curveInsert = changeFlowchartCurve(shapeParsed, "stepBefore");
+  assert.equal(curveInsert.ok, true);
+  if (curveInsert.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, curveInsert.edits);
+    assert.ok(
+      edited.startsWith(
+        "---\nconfig:\n  flowchart:\n    curve: stepBefore\n---\nflowchart LR"
+      )
+    );
+    assert.equal(parseFlowchart(edited).flowchartCurve, "stepBefore");
+  }
+
+  const curveConfiguredParsed = parseFlowchart(
+    [
+      "---",
+      "config:",
+      "  layout: elk",
+      "  flowchart:",
+      "    curve: rounded",
+      "---",
+      "flowchart LR",
+      "A[Start] --> B[End]"
+    ].join("\n")
+  );
+  const curveReplace = changeFlowchartCurve(curveConfiguredParsed, "linear");
+  assert.equal(curveReplace.ok, true);
+  if (curveReplace.ok) {
+    const edited = applyFlowchartOperationPlan(
+      curveConfiguredParsed,
+      curveReplace.edits
+    );
+    assert.ok(edited.includes("  layout: elk"));
+    assert.ok(edited.includes("    curve: linear"));
+    assert.equal(parseFlowchart(edited).flowchartCurve, "linear");
+  }
+
+  const curveRemove = changeFlowchartCurve(curveConfiguredParsed, null);
+  assert.equal(curveRemove.ok, true);
+  if (curveRemove.ok) {
+    const edited = applyFlowchartOperationPlan(
+      curveConfiguredParsed,
+      curveRemove.edits
+    );
+    assert.ok(!edited.includes("curve:"));
+    assert.ok(edited.includes("  layout: elk"));
+    assert.equal(parseFlowchart(edited).flowchartCurve, null);
+  }
+
+  const layoutInsert = changeFlowchartLayout(shapeParsed, "dagre");
+  assert.equal(layoutInsert.ok, true);
+  if (layoutInsert.ok) {
+    const edited = applyFlowchartOperationPlan(shapeParsed, layoutInsert.edits);
+    assert.ok(
+      edited.startsWith("---\nconfig:\n  layout: dagre\n---\nflowchart LR")
+    );
+    assert.equal(parseFlowchart(edited).flowchartLayout, "dagre");
+  }
+
+  const layoutConfiguredParsed = parseFlowchart(
+    [
+      "---",
+      "config:",
+      "  layout: dagre",
+      "  flowchart:",
+      "    curve: linear",
+      "---",
+      "flowchart LR",
+      "A[Start] --> B[End]"
+    ].join("\n")
+  );
+  const layoutRemove = changeFlowchartLayout(layoutConfiguredParsed, null);
+  assert.equal(layoutRemove.ok, true);
+  if (layoutRemove.ok) {
+    const edited = applyFlowchartOperationPlan(
+      layoutConfiguredParsed,
+      layoutRemove.edits
+    );
+    assert.ok(!edited.includes("layout:"));
+    assert.ok(edited.includes("curve: linear"));
+    assert.equal(parseFlowchart(edited).flowchartLayout, null);
   }
 
   const reversed = reverseFlowchartEdge(shapeParsed, 0);
@@ -2230,7 +3674,7 @@ function testSvgEntityMappingVariants(): void {
     "Second"
   );
   assert.equal(
-    mapped.edgesBySourceId.get("edge:B->B#1")?.svgElement.getAttribute("data-id"),
+    mapped.edgesBySourceId.get("edge:B->B#3")?.svgElement.getAttribute("data-id"),
     "L_B_B_0"
   );
   dom.window.close();
@@ -2258,6 +3702,45 @@ function testSvgEntityMappingVariants(): void {
   );
   groupDom.window.close();
 
+  const crossGroupSource = [
+    "flowchart LR",
+    "subgraph source[Source group]",
+    "  A[Source]",
+    "end",
+    "subgraph target[Target group]",
+    "  B[Target]",
+    "end",
+    "A --> B"
+  ].join("\n");
+  const crossGroupParsed = parseFlowchart(crossGroupSource);
+  const crossGroupDom = new JSDOM(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <g class="nodes">
+        <g class="node default" id="cross-flowchart-A-0"><g class="label">Source</g></g>
+        <g class="node default" id="cross-flowchart-B-1"><g class="label">Target</g></g>
+      </g>
+      <g class="edgePaths">
+        <path class="flowchart-link" data-id="L_A_B_0"></path>
+      </g>
+      <g class="cluster"><g class="cluster-label">Source group</g></g>
+      <g class="cluster"><g class="cluster-label">Target group</g></g>
+    </svg>
+  `);
+  const crossGroupRoot = crossGroupDom.window.document.querySelector("svg");
+  assert.ok(crossGroupRoot);
+  const crossGroupMap = mapFlowchartSvgEntities(
+    crossGroupParsed,
+    crossGroupRoot as unknown as SVGSVGElement
+  );
+  assert.equal(
+    crossGroupMap.status,
+    "mapped",
+    JSON.stringify(crossGroupMap.reasons)
+  );
+  assert.equal(crossGroupMap.groupsBySourceId.size, 2);
+  assert.equal(crossGroupMap.edgesBySourceId.size, 1);
+  crossGroupDom.window.close();
+
   const ambiguousGroupDom = new JSDOM(`
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
       <g class="cluster"><g class="cluster-label">Group</g></g>
@@ -2277,9 +3760,81 @@ function testSvgEntityMappingVariants(): void {
     "group_binding_unavailable"
   );
   ambiguousGroupDom.window.close();
+
+  const chainSource = "flowchart LR\nA --> B --> C --> D";
+  const chainParsed = parseFlowchart(chainSource);
+  const chainDom = new JSDOM(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 160">
+      <g class="nodes">
+        <g class="node default" id="render-flowchart-A-0"><g class="label">A</g></g>
+        <g class="node default" id="render-flowchart-B-1"><g class="label">B</g></g>
+        <g class="node default" id="render-flowchart-C-2"><g class="label">C</g></g>
+        <g class="node default" id="render-flowchart-D-3"><g class="label">D</g></g>
+      </g>
+      <g class="edgePaths">
+        <path class="flowchart-link" data-id="L_A_B_0"></path>
+        <path class="flowchart-link" data-id="L_B_C_0"></path>
+        <path class="flowchart-link" data-id="L_C_D_0"></path>
+      </g>
+    </svg>
+  `);
+  const chainRoot = chainDom.window.document.querySelector("svg");
+  assert.ok(chainRoot);
+  const chainMap = mapFlowchartSvgEntities(
+    chainParsed,
+    chainRoot as unknown as SVGSVGElement
+  );
+  assert.equal(chainMap.status, "mapped", JSON.stringify(chainMap.reasons));
+  assert.equal(chainMap.edgesBySourceId.size, 3);
+  assert.deepEqual(
+    [
+      chainMap.edgesBySourceId
+        .get("edge:A->B#1")
+        ?.svgElement.getAttribute("data-id"),
+      chainMap.edgesBySourceId
+        .get("edge:B->C#2")
+        ?.svgElement.getAttribute("data-id"),
+      chainMap.edgesBySourceId
+        .get("edge:C->D#3")
+        ?.svgElement.getAttribute("data-id")
+    ],
+    ["L_A_B_0", "L_B_C_0", "L_C_D_0"]
+  );
+  chainDom.window.close();
 }
 
 function testFlowchartOperations(): void {
+  const configuredSource = [
+    "---",
+    "config:",
+    "  layout: elk",
+    "  flowchart:",
+    "    curve: rounded",
+    "---",
+    "flowchart LR",
+    "A[Start] --> B[End]"
+  ].join("\n");
+  const configuredParsed = parseFlowchart(configuredSource);
+  const configuredEdit = editFlowchartNodeLabel(
+    configuredParsed,
+    "A",
+    "Configured"
+  );
+  assert.equal(configuredEdit.ok, true);
+  if (configuredEdit.ok) {
+    const edited = applyFlowchartOperationPlan(
+      configuredParsed,
+      configuredEdit.edits
+    );
+    assert.ok(
+      edited.startsWith(
+        "---\nconfig:\n  layout: elk\n  flowchart:\n    curve: rounded\n---\nflowchart LR"
+      )
+    );
+    assert.ok(edited.includes('A["Configured"] --> B[End]'));
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
   const explicitSource = "flowchart LR\nA[Start] --> B\nB --> C\n";
   const explicitParsed = parseFlowchart(explicitSource);
   const explicitLabel = editFlowchartNodeLabel(
@@ -2333,6 +3888,71 @@ function testFlowchartOperations(): void {
   if (deleteEdge.ok) {
     const edited = applyFlowchartOperationPlan(edgeParsed, deleteEdge.edits);
     assert.equal(edited, "flowchart LR\nA -->|Old| B\n");
+  }
+
+  const selfLoopParsed = parseFlowchart(
+    "flowchart LR\nA --> B\nB --> B\n"
+  );
+  const deleteSelfLoop = deleteFlowchartEdge(selfLoopParsed, 1);
+  assert.equal(deleteSelfLoop.ok, true);
+  if (deleteSelfLoop.ok) {
+    const edited = applyFlowchartOperationPlan(
+      selfLoopParsed,
+      deleteSelfLoop.edits
+    );
+    assert.equal(edited, "flowchart LR\nA --> B\n");
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
+  const chainParsed = parseFlowchart(
+    "flowchart LR\n  A --> B -->|Old| C --> D\n"
+  );
+  const deleteFirstChainEdge = deleteFlowchartEdge(chainParsed, 0);
+  assert.equal(deleteFirstChainEdge.ok, true);
+  if (deleteFirstChainEdge.ok) {
+    const edited = applyFlowchartOperationPlan(
+      chainParsed,
+      deleteFirstChainEdge.edits
+    );
+    assert.equal(edited, "flowchart LR\n  B -->|Old| C --> D\n");
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+  const deleteMiddleChainEdge = deleteFlowchartEdge(chainParsed, 1);
+  assert.equal(deleteMiddleChainEdge.ok, true);
+  if (deleteMiddleChainEdge.ok) {
+    const edited = applyFlowchartOperationPlan(
+      chainParsed,
+      deleteMiddleChainEdge.edits
+    );
+    assert.equal(edited, "flowchart LR\n  A --> B\n  C --> D\n");
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.equal(reparsed.nodes.length, 4);
+    assert.equal(reparsed.edges.length, 2);
+  }
+  const deleteLastChainEdge = deleteFlowchartEdge(chainParsed, 2);
+  assert.equal(deleteLastChainEdge.ok, true);
+  if (deleteLastChainEdge.ok) {
+    const edited = applyFlowchartOperationPlan(
+      chainParsed,
+      deleteLastChainEdge.edits
+    );
+    assert.equal(edited, "flowchart LR\n  A --> B -->|Old| C\n");
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+  const editMiddleChainLabel = editFlowchartEdgeLabel(
+    chainParsed,
+    1,
+    "Updated"
+  );
+  assert.equal(editMiddleChainLabel.ok, true);
+  if (editMiddleChainLabel.ok) {
+    const edited = applyFlowchartOperationPlan(
+      chainParsed,
+      editMiddleChainLabel.edits
+    );
+    assert.ok(edited.includes('A --> B -->|"Updated"| C --> D'));
+    assert.equal(parseFlowchart(edited).compatibility, "full");
   }
 
   const nodeSource =
@@ -2400,7 +4020,7 @@ function testFlowchartOperations(): void {
     assert.equal(missingNode.code, "node_not_found");
   }
 
-  const partial = parseFlowchart("flowchart LR\nA --> B --> C");
+  const partial = parseFlowchart("flowchart LR\nA & B --> C");
   const partialOperation = addFlowchartNode(partial, {
     label: "Blocked",
     shape: "rectangle"
@@ -2408,6 +4028,108 @@ function testFlowchartOperations(): void {
   assert.equal(partialOperation.ok, false);
   if (!partialOperation.ok) {
     assert.equal(partialOperation.code, "diagram_not_editable");
+  }
+
+  const defaultStyleSource =
+    "flowchart LR\nA --> B\nlinkStyle default stroke:#ff0000,stroke-width:3px\n";
+  const defaultStyleParsed = parseFlowchart(defaultStyleSource);
+  assert.equal(defaultStyleParsed.compatibility, "full");
+  assert.equal(canOpenVisualEditor(defaultStyleSource), true);
+  assert.equal(defaultStyleParsed.styles[0]?.isDefault, true);
+  const edgeOverride = updateFlowchartEdgeAppearance(
+    defaultStyleParsed,
+    0,
+    { stroke: "#0000ff" }
+  );
+  assert.equal(edgeOverride.ok, true);
+  if (edgeOverride.ok) {
+    const edited = applyFlowchartOperationPlan(
+      defaultStyleParsed,
+      edgeOverride.edits
+    );
+    assert.ok(edited.includes("linkStyle 0 stroke:#0000ff,stroke-width:3px"));
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
+  const renameSource = [
+    "flowchart LR",
+    "A[Start] --> B[End]",
+    "B --> A",
+    "style A fill:#ffffff",
+    "classDef hot fill:#ff0000",
+    "class A,B hot"
+  ].join("\n");
+  const renameParsed = parseFlowchart(renameSource);
+  assert.equal(renameParsed.compatibility, "full");
+  assert.equal(canOpenVisualEditor(renameSource), true);
+  assert.equal(renameParsed.classReferences.length, 2);
+  const renameNodeOperation = renameFlowchartNode(
+    renameParsed,
+    "A",
+    "Alpha"
+  );
+  assert.equal(renameNodeOperation.ok, true);
+  if (renameNodeOperation.ok) {
+    const edited = applyFlowchartOperationPlan(
+      renameParsed,
+      renameNodeOperation.edits
+    );
+    assert.ok(edited.includes("Alpha[Start] --> B[End]"));
+    assert.ok(edited.includes("B --> Alpha"));
+    assert.ok(edited.includes("style Alpha fill:#ffffff"));
+    assert.ok(edited.includes("class Alpha,B hot"));
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
+  const groupRenameSource = [
+    "flowchart LR",
+    "subgraph grp[Group]",
+    "A[Start]",
+    "end",
+    "style grp fill:#eeeeee"
+  ].join("\n");
+  const groupRenameParsed = parseFlowchart(groupRenameSource);
+  const renameGroupOperation = renameFlowchartSubgraphId(
+    groupRenameParsed,
+    "grp",
+    "renamed"
+  );
+  assert.equal(renameGroupOperation.ok, true);
+  if (renameGroupOperation.ok) {
+    const edited = applyFlowchartOperationPlan(
+      groupRenameParsed,
+      renameGroupOperation.edits
+    );
+    assert.ok(edited.includes("subgraph renamed[Group]"));
+    assert.ok(edited.includes("style renamed fill:#eeeeee"));
+    assert.equal(parseFlowchart(edited).compatibility, "full");
+  }
+
+  const moveSource = [
+    "flowchart LR",
+    "subgraph one[One]",
+    "A[Start]",
+    "end",
+    "subgraph two[Two]",
+    "B[End]",
+    "end"
+  ].join("\n");
+  const moveParsed = parseFlowchart(moveSource);
+  const moveOperation = moveFlowchartNodeToSubgraph(
+    moveParsed,
+    "one",
+    "two",
+    "A"
+  );
+  assert.equal(moveOperation.ok, true);
+  if (moveOperation.ok) {
+    const edited = applyFlowchartOperationPlan(moveParsed, moveOperation.edits);
+    const reparsed = parseFlowchart(edited);
+    assert.equal(reparsed.compatibility, "full");
+    assert.equal(
+      reparsed.nodes.find((node) => node.id === "A")?.subgraphId,
+      "two"
+    );
   }
 }
 
@@ -2581,7 +4303,7 @@ function testVisualEditorSession(): void {
   assert.equal(listenerCalls, 0);
 
   const partial = new VisualEditorSession({
-    snapshot: createTestSnapshot("flowchart LR\nA --> B --> C"),
+    snapshot: createTestSnapshot("flowchart LR\nA & B --> C"),
     parseSource: parseFlowchart
   });
   const partialResult = partial.applyOperation({
@@ -2626,6 +4348,20 @@ async function testVisualValidation(): Promise<void> {
   const restoreGlobals = installMermaidDomGlobals(dom);
   try {
     const source = "flowchart LR\nA[Start] -->|Yes| B[End]\n";
+    for (const theme of MERMAID_OFFICIAL_THEMES) {
+      const renderedTheme = await renderMermaidSvg(
+        "flowchart LR\nA[Start] --> B[End]",
+        createMermaidConfig(theme, {
+          dark: false,
+          fontFamily: "Test Sans"
+        })
+      );
+      assert.match(
+        renderedTheme.svg,
+        /<svg/,
+        `official Mermaid theme ${theme} must render`
+      );
+    }
     const parsed = parseFlowchart(source);
     const node = parsed.nodes.find((item) => item.id === "A");
     const labelRange = node?.declarations[0]?.labelRange;
@@ -2822,7 +4558,7 @@ async function testVisualValidation(): Promise<void> {
 
     const partialCandidate = await validateVisualCandidateSource(
       createValidationInput(source, [
-        createTestEdit(0, source.length, "flowchart LR\nA --> B --> C")
+        createTestEdit(0, source.length, "flowchart LR\nA & B --> C")
       ])
     );
     assert.equal(partialCandidate.ok, false);
@@ -2916,6 +4652,20 @@ async function testVisualValidation(): Promise<void> {
 }
 
 function installMermaidDomGlobals(dom: { readonly window: JsdomWindowLike }): () => void {
+  const svgElement = (
+    dom.window as unknown as {
+      readonly SVGElement?: {
+        readonly prototype: Record<string, unknown>;
+      };
+    }
+  ).SVGElement;
+  if (svgElement && typeof svgElement.prototype.getBBox !== "function") {
+    Object.defineProperty(svgElement.prototype, "getBBox", {
+      configurable: true,
+      value: () => ({ x: 0, y: 0, width: 100, height: 32 })
+    });
+  }
+
   const names = [
     "window",
     "document",
@@ -2928,6 +4678,7 @@ function installMermaidDomGlobals(dom: { readonly window: JsdomWindowLike }): ()
     "SVGSVGElement",
     "Node",
     "DocumentFragment",
+    "CSSStyleSheet",
     "XMLSerializer",
     "WheelEvent",
     "requestAnimationFrame",
@@ -3046,7 +4797,7 @@ function testSvgEntityMapping(): void {
     height: 24
   });
 
-  const partial = parseFlowchart("flowchart LR\nA --> B --> C");
+  const partial = parseFlowchart("flowchart LR\nA & B --> C");
   const degraded = mapFlowchartSvgEntities(
     partial,
     root as unknown as SVGSVGElement

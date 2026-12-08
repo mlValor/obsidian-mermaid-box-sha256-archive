@@ -1,5 +1,6 @@
 export {
   DIAGRAM_COLOR_THEMES,
+  MERMAID_OFFICIAL_THEMES,
   createMermaidConfig,
   isDiagramColorTheme,
   type DiagramColorTheme,

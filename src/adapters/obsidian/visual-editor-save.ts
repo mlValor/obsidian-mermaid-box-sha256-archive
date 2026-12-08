@@ -1,5 +1,5 @@
 import type { App } from "obsidian";
-import { createObsidianMermaidValidationCallbacks } from "../../../mermaid-runtime";
+import { createObsidianMermaidValidationCallbacks } from "./mermaid-runtime";
 import type { DiagramColorTheme } from "../../core/renderer";
 import { parseFlowchart } from "../../core/visual-editor/flowchart/parser";
 import { VisualEditorSaveCoordinator } from "../../core/visual-editor/save";

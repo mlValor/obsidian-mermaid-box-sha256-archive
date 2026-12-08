@@ -9,6 +9,7 @@
     "test:mermaid": "node scripts/validate-mermaid-tests.mjs",
     "test:visual-editor": "node scripts/validate-visual-editor-baseline.mjs",
     "test:core": "node scripts/run-core-tests.mjs",
+    "test:release": "node scripts/validate-release.mjs",
     "dev:harness": "node scripts/dev-harness.mjs",
     "version": "node version-bump.mjs && git add manifest.json versions.json"
   },

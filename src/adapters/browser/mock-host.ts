@@ -14,6 +14,7 @@ import type {
 
 export class MockHostActions implements HostActions {
   readonly copiedTexts: string[] = [];
+  readonly copiedImages: Blob[] = [];
   readonly downloads: HostDownload[] = [];
   readonly notifications: HostNotification[] = [];
   readonly sourceEditorRequests: OpenSourceEditorRequest[] = [];
@@ -50,6 +51,16 @@ export class MockHostActions implements HostActions {
     }
 
     this.copiedTexts.push(text);
+    return { ok: true };
+  }
+
+  async copyImage(image: Blob): Promise<HostResult> {
+    const failure = this.takeFailure();
+    if (failure) {
+      return failure;
+    }
+
+    this.copiedImages.push(image);
     return { ok: true };
   }
 
